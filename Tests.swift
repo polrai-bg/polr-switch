@@ -128,12 +128,24 @@ struct Tests {
             _ = try await ClaudeLauncher.open(id, store: store)
             fatalError("Concurrent open should be refused before touching Claude")
         } catch { check(error.localizedDescription.contains("operation is in progress")) }
+        do {
+            try await ClaudeLauncher.quit(id, store: store)
+            fatalError("Concurrent quit should be refused before touching Claude")
+        } catch { check(error.localizedDescription.contains("operation is in progress")) }
         let independent = try store.operationLease(seeded[0].id)
         independent.release()
         try await runLocalTool(CommandLine.arguments[0], ["--expect-busy", root.appendingPathComponent("operation-\(id.uuidString).lock").path])
         lease.release()
         try store.operationLease(id).release()
         check(try store.profile(id).archived == false)
+        try await ClaudeLauncher.quit(id, store: store)
+        check(try store.profile(id).archived == false)
+        try store.setArchived(id, true)
+        do {
+            try await ClaudeLauncher.quit(id, store: store)
+            fatalError("Quit should refuse an archived profile")
+        } catch { check(error.localizedDescription.contains("archived")) }
+        try store.setArchived(id, false)
 
         let plistURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Info.plist")
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), options: [], format: nil) as! [String: Any]

@@ -10,6 +10,7 @@ final class ProfilesModel: ObservableObject {
     @Published var selected: UUID?
     @Published var running: Set<UUID> = []
     @Published var opening: Set<UUID> = []
+    @Published var quitting: Set<UUID> = []
     @Published var exporting: Set<UUID> = []
     @Published var error: String?
     @Published var statusError: String?
@@ -67,7 +68,11 @@ final class ProfilesModel: ObservableObject {
     }
 
     func canOpen(_ profile: Profile) -> Bool {
-        available && !profile.archived && !opening.contains(profile.id)
+        available && !profile.archived && !opening.contains(profile.id) && !quitting.contains(profile.id)
+    }
+
+    func canQuit(_ profile: Profile) -> Bool {
+        !profile.archived && running.contains(profile.id) && !opening.contains(profile.id) && !quitting.contains(profile.id)
     }
 
     func open(_ profile: Profile) {
@@ -80,12 +85,23 @@ final class ProfilesModel: ObservableObject {
         }
     }
 
-    func save(_ profile: Profile?, name: String, color: ProfileColor, icon: ProfileIconUpdate) -> Bool {
+    func quit(_ profile: Profile) {
+        guard canQuit(profile) else { return }
+        quitting.insert(profile.id)
+        Task {
+            defer { quitting.remove(profile.id); refresh() }
+            do { try await ClaudeLauncher.quit(profile.id, store: store) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func save(_ profile: Profile?, name: String, color: ProfileColor, icon: ProfileIconUpdate) -> Profile? {
         do {
-            selected = try store.save(id: profile?.id, name: name, color: color, icon: icon)
+            let id = try store.save(id: profile?.id, name: name, color: color, icon: icon)
+            selected = id
             try reload()
-            return true
-        } catch { self.error = error.localizedDescription; return false }
+            return profiles.first(where: { $0.id == id })
+        } catch { self.error = error.localizedDescription; return nil }
     }
 
     func archive(_ profile: Profile) {
@@ -103,16 +119,34 @@ final class ProfilesModel: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
 
-    func export(_ profile: Profile) {
+    func defaultLauncherURL(for profile: Profile) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent("\(AppMetadata.displayName) \(profile.name.replacingOccurrences(of: "/", with: "-")).app")
+    }
+
+    func export(_ profile: Profile, to destination: URL? = nil) {
         guard !exporting.contains(profile.id) else { return }
-        let panel = NSSavePanel()
-        panel.title = "Save profile launcher"
-        panel.prompt = "Create launcher"
-        panel.nameFieldStringValue = "\(AppMetadata.displayName) \(profile.name.replacingOccurrences(of: "/", with: "-" )).app"
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.canCreateDirectories = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let url: URL
+        if let destination {
+            do {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+            url = destination
+        } else {
+            let panel = NSSavePanel()
+            panel.title = "Save profile launcher"
+            panel.prompt = "Create launcher"
+            panel.nameFieldStringValue = "\(AppMetadata.displayName) \(profile.name.replacingOccurrences(of: "/", with: "-" )).app"
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.canCreateDirectories = true
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            url = chosen
+        }
         exporting.insert(profile.id)
         Task {
             defer { exporting.remove(profile.id) }
@@ -169,6 +203,12 @@ struct POLRSwitchApp: App {
                           systemImage: model.running.contains(profile.id) ? "circle.fill" : "circle")
                 }
                 .disabled(!model.canOpen(profile))
+                if model.running.contains(profile.id) || model.quitting.contains(profile.id) {
+                    Button(model.quitting.contains(profile.id) ? "Quitting \(profile.name)..." : "Quit \(profile.name)") {
+                        model.quit(profile)
+                    }
+                    .disabled(!model.canQuit(profile))
+                }
             }
             if let issue = model.statusError ?? (!model.available ? model.error : nil) {
                 Divider()
@@ -213,11 +253,11 @@ struct ProfilesView: View {
                             ProfileBadge(profile: profile, size: 36)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(profile.name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                                Text(profile.archived ? "Archived" : profile.isMain ? "Main Claude" : model.running.contains(profile.id) ? "Running" : "Closed")
+                                Text(sidebarStatus(profile))
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
-                            if !profile.archived && model.running.contains(profile.id) {
+                            if !profile.archived && model.running.contains(profile.id) && !model.quitting.contains(profile.id) {
                                 Circle().fill(.green).frame(width: 6, height: 6)
                                     .accessibilityLabel("Running")
                             }
@@ -251,6 +291,19 @@ struct ProfilesView: View {
         }
     }
 
+    private func sidebarStatus(_ profile: Profile) -> String {
+        if profile.archived { return "Archived" }
+        if profile.isMain { return model.quitting.contains(profile.id) ? "Quitting" : "Main Claude" }
+        if model.quitting.contains(profile.id) { return "Quitting" }
+        return model.running.contains(profile.id) ? "Running" : "Closed"
+    }
+
+    private func activity(_ profile: Profile) -> String {
+        if profile.archived { return "Archived" }
+        if model.quitting.contains(profile.id) { return "Quitting Claude" }
+        return model.running.contains(profile.id) ? "Claude is running" : "Ready to open"
+    }
+
     private func detail(_ profile: Profile) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -260,11 +313,11 @@ struct ProfilesView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(profile.name).font(.system(size: 30, weight: .semibold))
                             Label {
-                                Text(profile.archived ? "Archived" : model.running.contains(profile.id) ? "Claude is running" : "Ready to open")
+                                Text(activity(profile))
                             } icon: {
-                                Image(systemName: profile.archived ? "archivebox" : model.running.contains(profile.id) ? "circle.fill" : "circle")
+                                Image(systemName: profile.archived ? "archivebox" : model.running.contains(profile.id) && !model.quitting.contains(profile.id) ? "circle.fill" : "circle")
                                     .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(!profile.archived && model.running.contains(profile.id) ? Color.green : Color.secondary)
+                                    .foregroundStyle(!profile.archived && model.running.contains(profile.id) && !model.quitting.contains(profile.id) ? Color.green : Color.secondary)
                             }
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -288,6 +341,13 @@ struct ProfilesView: View {
                                     .fontWeight(.semibold)
                             }.buttonStyle(.borderedProminent).controlSize(.large)
                                 .disabled(!model.canOpen(profile))
+                            if model.running.contains(profile.id) || model.quitting.contains(profile.id) {
+                                Button(role: .destructive) { model.quit(profile) } label: {
+                                    Label(model.quitting.contains(profile.id) ? "Quitting..." : "Quit Claude", systemImage: "xmark")
+                                }
+                                .controlSize(.large)
+                                .disabled(!model.canQuit(profile))
+                            }
                             Button(model.exporting.contains(profile.id) ? "Creating launcher..." : "Create launcher...") { model.export(profile) }
                                 .controlSize(.large).disabled(model.exporting.contains(profile.id))
                         }
@@ -413,6 +473,7 @@ struct ProfileEditor: View {
     @State private var existingBackgroundImage: NSImage?
     @State private var pendingImageUpdate: IconImageUpdate = .keep
     @State private var pendingPreviewImage: NSImage?
+    @State private var createLauncher = true
     @State private var error: String?
 
     init(model: ProfilesModel, profile: Profile?) {
@@ -541,6 +602,10 @@ struct ProfileEditor: View {
                 }
             }
 
+            if profile == nil {
+                Toggle("Create Dock launcher in ~/Applications", isOn: $createLauncher)
+            }
+
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
             Divider()
             HStack {
@@ -554,8 +619,17 @@ struct ProfileEditor: View {
                         position: textPosition,
                         image: pendingImageUpdate
                     )
-                    if model.save(profile, name: name, color: color, icon: iconUpdate) { dismiss() }
-                    else { error = model.error; model.error = nil }
+                    if let saved = model.save(profile, name: name, color: color, icon: iconUpdate) {
+                        dismiss()
+                        if profile == nil && createLauncher {
+                            let defaultURL = model.defaultLauncherURL(for: saved)
+                            if LauncherBundle.canReplace(at: defaultURL) {
+                                model.export(saved, to: defaultURL)
+                            } else {
+                                model.export(saved)
+                            }
+                        }
+                    } else { error = model.error; model.error = nil }
                 }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
             }.controlSize(.large)
         }.padding(28).frame(width: 440)

@@ -19,16 +19,40 @@ enum ClaudeLauncher {
         return Darwin.kill(pid, 0) == 0 || errno != ESRCH
     }
 
-    static func running(_ spec: LaunchSpec) throws -> NSRunningApplication? {
+    static func instances(_ spec: LaunchSpec) throws -> [NSRunningApplication] {
+        var found: [NSRunningApplication] = []
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop") {
             guard isLiveProcess(app), let path = app.executableURL?.path, spec.ownsExecutable(path) else { continue }
             do {
-                if spec.matches(try ProcessArguments.read(app.processIdentifier)) { return app }
+                if spec.matches(try ProcessArguments.read(app.processIdentifier)) { found.append(app) }
             } catch {
                 if isLiveProcess(app) { throw error }
             }
         }
-        return nil
+        return found
+    }
+
+    static func running(_ spec: LaunchSpec) throws -> NSRunningApplication? {
+        try instances(spec).first
+    }
+
+    /// Asks this profile's Claude process to quit. A cancelled quit stays open. This never force-quits.
+    static func quit(_ id: UUID, store: ProfileStore) async throws {
+        let lease = try store.operationLease(id)
+        defer { lease.release() }
+        let profile = try store.profile(id)
+        let apps = try instances(spec(profile, store: store))
+        guard !apps.isEmpty else { return }
+        for app in apps {
+            guard app.terminate() else {
+                throw ProfileError.message("Could not ask this Claude window to quit. Close it from that window instead.")
+            }
+        }
+        for _ in 0..<60 {
+            if apps.allSatisfy({ !isLiveProcess($0) }) { return }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        throw ProfileError.message("Claude is still open for this profile. Finish closing that window if it is asking you to confirm.")
     }
 
     private static func prepareCopy(_ target: URL, store: ProfileStore) async throws {
