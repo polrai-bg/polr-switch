@@ -7,7 +7,7 @@ EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SOURCE_DIR
 MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$SOURCE_DIR/Info.plist")
 ICON=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$SOURCE_DIR/Info.plist")
 APP_PATH="$SOURCE_DIR/dist/$NAME.app"
-mkdir -p "$BUILD_DIR/module-cache" "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+mkdir -p "$BUILD_DIR/module-cache" "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources/Fonts"
 SDK_PATH="${MACOSX_SDK_PATH:-$(xcrun --sdk macosx --show-sdk-path)}"
 # shortcut: the 27.0 CLI SDK lacks the SwiftUI State macro plugin; prefer 26.5 until Apple fixes it.
 COMPAT_SDK="$(xcode-select -p)/SDKs/MacOSX26.5.sdk"
@@ -25,6 +25,7 @@ for SIZE in 16 32 128 256 512; do
     /usr/bin/sips -z "$DOUBLE" "$DOUBLE" "$SOURCE_DIR/assets/AppIcon.png" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
 done
 /usr/bin/iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/$ICON"
+cp "$SOURCE_DIR/assets/fonts/"*.ttf "$SOURCE_DIR/assets/fonts/"*.txt "$APP_PATH/Contents/Resources/Fonts/"
 cp "$SOURCE_DIR/Info.plist" "$APP_PATH/Contents/Info.plist"
 /usr/bin/codesign --force --sign - "$APP_PATH"
 /usr/bin/codesign --verify --strict "$APP_PATH"

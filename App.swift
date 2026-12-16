@@ -269,6 +269,10 @@ private enum Nebula {
     static let onRose = Color.white
     static let mintInk = Color(hex: 0x99F6E4)
     static let mint = Color(hex: 0x134E4A)
+
+    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .custom("Geist Mono", size: size).weight(weight)
+    }
 }
 
 private extension Color {
@@ -312,7 +316,7 @@ private struct NebulaButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(Nebula.font(13, .semibold))
             .foregroundStyle(prominent ? Nebula.onRose : Nebula.star)
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(prominent ? Nebula.rose : Nebula.card, in: RoundedRectangle(cornerRadius: 12))
@@ -326,7 +330,7 @@ private struct NebulaChip: View {
     var online = false
 
     var body: some View {
-        Text(text).font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1)
+        Text(text).font(Nebula.font(10, .semibold)).tracking(1)
             .foregroundStyle(online ? Nebula.mintInk : Nebula.muted)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(online ? Nebula.mint : Nebula.card, in: Capsule())
@@ -374,16 +378,17 @@ struct ProfilesView: View {
                 }
                 if let statusError = model.statusError {
                     HStack {
-                        Label(statusError, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                        Label(statusError, systemImage: "exclamationmark.circle").font(Nebula.font(12)).foregroundStyle(.orange)
                         Spacer()
                         Button("Retry") { model.refresh() }.buttonStyle(NebulaButtonStyle())
                     }
                 }
                 if !model.visibleProfiles.isEmpty { roster }
                 Text("Use these launchers to reopen profiles. Profile Dock icons use your custom icon. Quit and reopen a profile after changing its name or icon, and recreate any saved launcher. Recheck your accounts after Claude updates.")
-                    .font(.system(size: 11)).lineSpacing(3).foregroundStyle(Nebula.muted.opacity(0.8))
+                    .font(Nebula.font(11)).lineSpacing(3).foregroundStyle(Nebula.muted.opacity(0.8))
             }.frame(maxWidth: 960).padding(28).frame(maxWidth: .infinity)
         }
+        .font(Nebula.font(13))
         .foregroundStyle(Nebula.star)
         .tint(Nebula.rose)
         .background(Nebula.void)
@@ -412,22 +417,22 @@ struct ProfilesView: View {
             HStack(spacing: 12) {
                 Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
                     .resizable().frame(width: 30, height: 30)
-                Text("POLR SWITCH").font(.system(size: 15, weight: .heavy, design: .rounded)).tracking(2)
-                Text("NEBULA BRIDGE").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.2)
+                Text("POLR SWITCH").font(Nebula.font(15, .heavy)).tracking(2)
+                Text("NEBULA BRIDGE").font(Nebula.font(9, .semibold)).tracking(1.2)
                     .foregroundStyle(Nebula.muted).padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Nebula.void.opacity(0.55), in: Capsule())
                     .overlay(Capsule().strokeBorder(Nebula.line))
                 Spacer(minLength: 12)
                 Toggle("Show archived", isOn: $model.showArchived).toggleStyle(.switch).controlSize(.small)
-                    .font(.system(size: 11)).foregroundStyle(Nebula.muted)
+                    .font(Nebula.font(11)).foregroundStyle(Nebula.muted)
                 Button { editingProfile = nil; editing = true } label: { Label("New Core", systemImage: "plus") }
                     .buttonStyle(NebulaButtonStyle(prominent: true)).disabled(!model.available)
             }
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("PARALLEL WARP CORES").font(.system(size: 32, weight: .heavy, design: .rounded)).tracking(1.5)
+                    Text("PARALLEL WARP CORES").font(Nebula.font(32, .heavy)).tracking(1.5)
                     Text("Multiple Claude logins running concurrently on one machine.")
-                        .font(.system(size: 13)).foregroundStyle(Nebula.muted)
+                        .font(Nebula.font(13)).foregroundStyle(Nebula.muted)
                 }
                 Spacer(minLength: 12)
                 NebulaChip(text: "\(online) / \(live.count) CORES ONLINE", online: true)
@@ -446,8 +451,8 @@ struct ProfilesView: View {
             HStack(alignment: .center, spacing: 18) {
                 ProfileBadge(profile: profile, size: 72)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(profile.name.uppercased()).font(.system(size: 28, weight: .heavy, design: .rounded)).tracking(1.2).lineLimit(2)
-                    Text(core.statusLine).font(.system(size: 12, weight: .medium, design: .monospaced))
+                    Text(profile.name.uppercased()).font(Nebula.font(28, .heavy)).tracking(1.2).lineLimit(2)
+                    Text(core.statusLine).font(Nebula.font(12, .medium))
                         .foregroundStyle(core.isOnline ? Nebula.mintInk : Nebula.muted)
                 }
                 Spacer(minLength: 0)
@@ -493,8 +498,8 @@ struct ProfilesView: View {
                 }
                 Spacer(minLength: 12)
                 Text("Claude \(model.version) \u{00B7} \(AppMetadata.displayName) \(AppMetadata.displayVersion)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Nebula.muted.opacity(0.8))
-            }.buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(Nebula.muted)
+                    .font(Nebula.font(10, .medium)).foregroundStyle(Nebula.muted.opacity(0.8))
+            }.buttonStyle(.borderless).font(Nebula.font(12)).foregroundStyle(Nebula.muted)
         }
         .padding(24).frame(maxWidth: .infinity, alignment: .leading)
         .background(Nebula.deck, in: RoundedRectangle(cornerRadius: 22))
@@ -503,7 +508,7 @@ struct ProfilesView: View {
 
     private var roster: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("CORE ROSTER").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1.8).foregroundStyle(Nebula.muted)
+            Text("CORE ROSTER").font(Nebula.font(11, .semibold)).tracking(1.8).foregroundStyle(Nebula.muted)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 14)], spacing: 14) {
                 ForEach(model.visibleProfiles) { profile in
                     let core = state(profile)
@@ -512,9 +517,9 @@ struct ProfilesView: View {
                         HStack(spacing: 12) {
                             ProfileBadge(profile: profile, size: 44)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(profile.name.uppercased()).font(.system(size: 13, weight: .bold, design: .rounded)).tracking(0.8).lineLimit(2)
+                                Text(profile.name.uppercased()).font(Nebula.font(13, .bold)).tracking(0.8).lineLimit(2)
                                 Text(profile.isMain ? "Main Claude" : "Separate login")
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Nebula.muted)
+                                    .font(Nebula.font(10, .medium)).foregroundStyle(Nebula.muted)
                             }
                             Spacer(minLength: 4)
                             NebulaChip(text: core.chip, online: core.isOnline)
@@ -543,9 +548,9 @@ private struct ProfileInfoCard: View {
                 .background(Nebula.rose.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 9) {
-                Text(title.uppercased()).font(.system(size: 12, weight: .bold, design: .rounded)).tracking(1).padding(.top, 2)
-                Text(text).font(.system(size: 12)).lineSpacing(4).foregroundStyle(Nebula.star)
-                Text(note).font(.system(size: 11)).foregroundStyle(Nebula.muted).lineSpacing(3)
+                Text(title.uppercased()).font(Nebula.font(12, .bold)).tracking(1).padding(.top, 2)
+                Text(text).font(Nebula.font(12)).lineSpacing(4).foregroundStyle(Nebula.star)
+                Text(note).font(Nebula.font(11)).foregroundStyle(Nebula.muted).lineSpacing(3)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -671,7 +676,7 @@ struct ProfileEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Label(profile == nil ? "New profile" : "Edit profile", systemImage: "person.crop.square")
-                .font(.system(size: 22, weight: .semibold))
+                .font(Nebula.font(22, .semibold))
 
             HStack(spacing: 16) {
                 if let preview = ProfileArtwork.image(
@@ -687,13 +692,13 @@ struct ProfileEditor: View {
                         .frame(width: 96, height: 96)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Name").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Text("Name").font(Nebula.font(12, .medium)).foregroundStyle(.secondary)
                     TextField("Name", text: $name).textFieldStyle(.roundedBorder).controlSize(.large)
                 }
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Background").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                Text("Background").font(Nebula.font(12, .medium)).foregroundStyle(.secondary)
                 Picker("Color", selection: $color) {
                     ForEach(ProfileColor.allCases, id: \.self) { Text($0.rawValue) }
                 }
@@ -708,11 +713,11 @@ struct ProfileEditor: View {
                     Spacer(minLength: 0)
                 }
                 Text("Transparent PNG logos show the selected color behind them.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(Nebula.font(11)).foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Icon Label").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                Text("Icon Label").font(Nebula.font(12, .medium)).foregroundStyle(.secondary)
                 Toggle("Show text on icon", isOn: $showText)
                 if showText {
                     HStack(spacing: 8) {
@@ -729,7 +734,7 @@ struct ProfileEditor: View {
                             .frame(width: 28, alignment: .trailing)
                     }
                     HStack(alignment: .center, spacing: 12) {
-                        Text("Text position").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("Text position").font(Nebula.font(12)).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         IconPositionGrid(selection: $textPosition)
                     }
@@ -741,7 +746,7 @@ struct ProfileEditor: View {
                 Toggle("Create Dock launcher in ~/Applications", isOn: $createLauncher)
             }
 
-            if let error { Text(error).foregroundStyle(.red).font(.callout) }
+            if let error { Text(error).foregroundStyle(.red).font(Nebula.font(12)) }
             Rectangle().fill(Nebula.line).frame(height: 1)
             HStack {
                 Spacer()
@@ -769,7 +774,7 @@ struct ProfileEditor: View {
             }
         }
         .padding(28).frame(width: 440)
-        .foregroundStyle(Nebula.star).tint(Nebula.rose)
+        .font(Nebula.font(13)).foregroundStyle(Nebula.star).tint(Nebula.rose)
         .background(Nebula.void).preferredColorScheme(.dark)
     }
 }
