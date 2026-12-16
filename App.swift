@@ -220,7 +220,7 @@ struct POLRSwitchApp: App {
         Window(AppMetadata.displayName, id: "profiles") {
             if !isLauncher { ProfilesView(model: model) }
         }
-        .defaultSize(width: 920, height: 740)
+        .defaultSize(width: 1040, height: 900)
         .defaultLaunchBehavior(isLauncher ? .suppressed : .presented)
         .commands {
             CommandGroup(replacing: .newItem) { }
@@ -258,6 +258,103 @@ struct ShowManagerButton: View {
     }
 }
 
+private enum Nebula {
+    static let void = Color(hex: 0x0E091A)
+    static let deck = Color(hex: 0x18112B)
+    static let card = Color(hex: 0x241A3E)
+    static let line = Color(hex: 0x3B2D60)
+    static let star = Color(hex: 0xF8FAFC)
+    static let muted = Color(hex: 0xCBD5E1)
+    static let rose = Color(hex: 0xE11D48)
+    static let onRose = Color.white
+    static let mintInk = Color(hex: 0x99F6E4)
+    static let mint = Color(hex: 0x134E4A)
+}
+
+private extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255, opacity: 1)
+    }
+}
+
+private enum CoreState {
+    case online, offline, quitting, archived
+
+    var chip: String {
+        switch self {
+        case .online: return "ONLINE"
+        case .offline: return "OFFLINE"
+        case .quitting: return "QUITTING"
+        case .archived: return "ARCHIVED"
+        }
+    }
+
+    var statusLine: String {
+        switch self {
+        case .online: return "\u{25CF} Claude is running"
+        case .offline: return "\u{25CB} Claude is closed"
+        case .quitting: return "Quitting Claude"
+        case .archived: return "Archived"
+        }
+    }
+
+    var isOnline: Bool {
+        switch self {
+        case .online: return true
+        case .offline, .quitting, .archived: return false
+        }
+    }
+}
+
+private struct NebulaButtonStyle: ButtonStyle {
+    var prominent = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(prominent ? Nebula.onRose : Nebula.star)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(prominent ? Nebula.rose : Nebula.card, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(prominent ? Color.clear : Nebula.line))
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+private struct NebulaChip: View {
+    let text: String
+    var online = false
+
+    var body: some View {
+        Text(text).font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1)
+            .foregroundStyle(online ? Nebula.mintInk : Nebula.muted)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(online ? Nebula.mint : Nebula.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(online ? Color.clear : Nebula.line))
+    }
+}
+
+private struct NebulaBanner: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Nebula.void, Nebula.card, Color(hex: 0x3A1646)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [Nebula.rose.opacity(0.38), .clear], center: .topTrailing, startRadius: 0, endRadius: 360)
+            RadialGradient(colors: [Color(hex: 0x6D3FD1).opacity(0.35), .clear], center: .bottomLeading, startRadius: 0, endRadius: 320)
+            Canvas { context, size in
+                for i in 0..<90 {
+                    let a = Double(i)
+                    let x = (sin(a * 12.9898) * 43758.5453).truncatingRemainder(dividingBy: 1)
+                    let y = (sin(a * 78.233) * 12345.6789).truncatingRemainder(dividingBy: 1)
+                    let r = 0.6 + abs(sin(a * 3.1)) * 1.2
+                    let rect = CGRect(x: abs(x) * size.width, y: abs(y) * size.height, width: r, height: r)
+                    context.fill(Path(ellipseIn: rect), with: .color(Nebula.star.opacity(0.25 + abs(sin(a)) * 0.55)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct ProfilesView: View {
     @ObservedObject var model: ProfilesModel
     @State private var editing = false
@@ -265,51 +362,33 @@ struct ProfilesView: View {
     @State private var archiveCandidate: Profile?
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
-                        .resizable().frame(width: 36, height: 36)
-                    Text(AppMetadata.displayName).font(.system(size: 17, weight: .semibold))
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 28)
-                Text("PROFILES").font(.system(size: 10, weight: .semibold)).tracking(1.8)
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24).padding(.bottom, 8)
-                List(selection: $model.selected) {
-                    ForEach(model.visibleProfiles) { profile in
-                        HStack(spacing: 12) {
-                            ProfileBadge(profile: profile, size: 36)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(profile.name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                                Text(sidebarStatus(profile))
-                                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            if !profile.archived && model.running.contains(profile.id) && !model.quitting.contains(profile.id) {
-                                Circle().fill(.green).frame(width: 6, height: 6)
-                                    .accessibilityLabel("Running")
-                            }
-                        }.padding(.vertical, 8).tag(profile.id)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                if let profile = model.visibleProfiles.first(where: { $0.id == model.selected }) {
+                    console(profile)
+                } else {
+                    ContentUnavailableView("Your Claude profiles", systemImage: "square.stack.3d.up",
+                                           description: Text("Add a profile to keep another account signed in."))
+                        .foregroundStyle(Nebula.muted).frame(maxWidth: .infinity).padding(.vertical, 24)
+                }
+                if let statusError = model.statusError {
+                    HStack {
+                        Label(statusError, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                        Spacer()
+                        Button("Retry") { model.refresh() }.buttonStyle(NebulaButtonStyle())
                     }
-                }.listStyle(.sidebar)
-                VStack(alignment: .leading, spacing: 16) {
-                    Divider()
-                    Button { editingProfile = nil; editing = true } label: {
-                        Label("Add profile", systemImage: "plus").frame(maxWidth: .infinity)
-                    }.controlSize(.large).disabled(!model.available)
-                    Toggle("Show archived", isOn: $model.showArchived).font(.system(size: 11)).foregroundStyle(.secondary)
-                }.padding(20)
-            }.navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
-        } detail: {
-            if let profile = model.visibleProfiles.first(where: { $0.id == model.selected }) {
-                detail(profile)
-            } else {
-                ContentUnavailableView("Your Claude profiles", systemImage: "square.stack.3d.up",
-                                       description: Text("Add a profile to keep another account signed in."))
-            }
+                }
+                if !model.visibleProfiles.isEmpty { roster }
+                Text("Use these launchers to reopen profiles. Profile Dock icons use your custom icon. Quit and reopen a profile after changing its name or icon, and recreate any saved launcher. Recheck your accounts after Claude updates.")
+                    .font(.system(size: 11)).lineSpacing(3).foregroundStyle(Nebula.muted.opacity(0.8))
+            }.frame(maxWidth: 960).padding(28).frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 820, minHeight: 640)
+        .foregroundStyle(Nebula.star)
+        .tint(Nebula.rose)
+        .background(Nebula.void)
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 880, minHeight: 720)
         .sheet(isPresented: $editing) { ProfileEditor(model: model, profile: editingProfile).id(editingProfile?.id) }
         .alert("Could not complete this action", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -320,110 +399,134 @@ struct ProfilesView: View {
         }
     }
 
-    private func sidebarStatus(_ profile: Profile) -> String {
-        if profile.archived { return "Archived" }
-        if profile.isMain { return model.quitting.contains(profile.id) ? "Quitting" : "Main Claude" }
-        if model.quitting.contains(profile.id) { return "Quitting" }
-        return model.running.contains(profile.id) ? "Running" : "Closed"
+    private func state(_ profile: Profile) -> CoreState {
+        if profile.archived { return .archived }
+        if model.quitting.contains(profile.id) { return .quitting }
+        return model.running.contains(profile.id) ? .online : .offline
     }
 
-    private func activity(_ profile: Profile) -> String {
-        if profile.archived { return "Archived" }
-        if model.quitting.contains(profile.id) { return "Quitting Claude" }
-        return model.running.contains(profile.id) ? "Claude is running" : "Ready to open"
+    private var header: some View {
+        let live = model.visibleProfiles.filter { !$0.archived }
+        let online = live.filter { model.running.contains($0.id) }.count
+        return VStack(alignment: .leading, spacing: 34) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
+                    .resizable().frame(width: 30, height: 30)
+                Text("POLR SWITCH").font(.system(size: 15, weight: .heavy, design: .rounded)).tracking(2)
+                Text("NEBULA BRIDGE").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.2)
+                    .foregroundStyle(Nebula.muted).padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Nebula.void.opacity(0.55), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Nebula.line))
+                Spacer(minLength: 12)
+                Toggle("Show archived", isOn: $model.showArchived).toggleStyle(.switch).controlSize(.small)
+                    .font(.system(size: 11)).foregroundStyle(Nebula.muted)
+                Button { editingProfile = nil; editing = true } label: { Label("New Core", systemImage: "plus") }
+                    .buttonStyle(NebulaButtonStyle(prominent: true)).disabled(!model.available)
+            }
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("PARALLEL WARP CORES").font(.system(size: 32, weight: .heavy, design: .rounded)).tracking(1.5)
+                    Text("Multiple Claude logins running concurrently on one machine.")
+                        .font(.system(size: 13)).foregroundStyle(Nebula.muted)
+                }
+                Spacer(minLength: 12)
+                NebulaChip(text: "\(online) / \(live.count) CORES ONLINE", online: true)
+            }
+        }
+        .padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        .background(NebulaBanner())
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Nebula.line))
     }
 
-    private func detail(_ profile: Profile) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 24) {
-                    HStack(alignment: .top, spacing: 18) {
-                        ProfileBadge(profile: profile, size: 64)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(profile.name).font(.system(size: 30, weight: .semibold))
-                            Label {
-                                Text(activity(profile))
-                            } icon: {
-                                Image(systemName: profile.archived ? "archivebox" : model.running.contains(profile.id) && !model.quitting.contains(profile.id) ? "circle.fill" : "circle")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(!profile.archived && model.running.contains(profile.id) && !model.quitting.contains(profile.id) ? Color.green : Color.secondary)
-                            }
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(.primary.opacity(0.045), in: Capsule())
-                        }
-                        Spacer(minLength: 0)
-                        Button { editingProfile = profile; editing = true } label: {
-                            Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .medium))
-                                .frame(width: 32, height: 32)
-                                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
-                        }.buttonStyle(.borderless).foregroundStyle(.secondary)
-                            .help("Edit profile name and icon").accessibilityLabel("Edit profile")
-                    }
-                    if profile.archived {
-                        Text("Your data is still here. Restore this profile to open it again.").foregroundStyle(.secondary)
-                        Button("Restore profile") { model.archive(profile) }.buttonStyle(.borderedProminent).controlSize(.large)
-                    } else {
-                        HStack(spacing: 10) {
-                            Button { model.open(profile) } label: {
-                                Label(model.opening.contains(profile.id) ? "Opening..." : model.running.contains(profile.id) ? "Focus Claude" : "Open Claude", systemImage: "arrow.up.forward.app")
-                                    .fontWeight(.semibold)
-                            }.buttonStyle(.borderedProminent).controlSize(.large)
-                                .disabled(!model.canOpen(profile))
-                            if model.running.contains(profile.id) || model.quitting.contains(profile.id) {
-                                Button(role: .destructive) { model.quit(profile) } label: {
-                                    Label(model.quitting.contains(profile.id) ? "Quitting..." : "Quit Claude", systemImage: "xmark")
-                                }
-                                .controlSize(.large)
-                                .disabled(!model.canQuit(profile))
-                            }
-                            Button(model.exporting.contains(profile.id) ? "Creating launcher..." : "Create launcher...") { model.export(profile) }
-                                .controlSize(.large).disabled(model.exporting.contains(profile.id))
-                        }
-                    }
-                }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.06)))
-
-                if !profile.archived {
-                    VStack(spacing: 0) {
-                        ProfileInfoCard(
-                            title: profile.isMain ? "Your regular Claude app" : "Set up this account",
-                            symbol: "person.crop.circle",
-                            text: profile.isMain ? "This opens or focuses your normal Claude instance, with your existing login, conversations, and Cowork sessions." : "Open Claude and sign in to the account you want here. Use an email code when offered. Browser sign-in may return to another open Claude window.",
-                            note: profile.isMain ? "No separate data folder or new sign-in is needed." : "This profile starts fresh. Your existing Claude account stays in its original app.")
-                        Divider().padding(.horizontal, 22)
-                        ProfileInfoCard(
-                            title: "Chat + Cowork preview", symbol: "checklist",
-                            text: "Sign in to both profiles, run a small Cowork task in each using different folders, then quit and reopen each session.",
-                            note: "Repeat this check for each new account. Local Chrome-extension pairing may be unavailable in separate profiles.")
-                    }
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.06)))
-                    HStack {
-                        Button { model.reveal(profile) } label: { Label("Show data folder", systemImage: "folder") }
-                        Spacer()
-                        if !profile.isMain {
-                            Button { archiveCandidate = profile } label: { Label("Archive...", systemImage: "archivebox") }
-                        }
-                    }.buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
-                }
-                if let statusError = model.statusError {
-                    HStack {
-                        Label(statusError, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
-                        Spacer()
-                        Button("Retry") { model.refresh() }.controlSize(.small)
-                    }
-                }
+    private func console(_ profile: Profile) -> some View {
+        let core = state(profile)
+        let running = model.running.contains(profile.id)
+        return VStack(alignment: .leading, spacing: 22) {
+            HStack(alignment: .center, spacing: 18) {
+                ProfileBadge(profile: profile, size: 72)
                 VStack(alignment: .leading, spacing: 8) {
-                    Divider().padding(.bottom, 4)
-                    Text("Claude \(model.version) · \(AppMetadata.displayName) preview \(AppMetadata.displayVersion)")
-                        .font(.system(size: 10, weight: .medium))
-                    Text("Use these launchers to reopen profiles. Profile Dock icons use your custom icon. Quit and reopen a profile after changing its name or icon, and recreate any saved launcher. Recheck your accounts after Claude updates.")
-                        .font(.system(size: 11)).lineSpacing(3)
-                }.foregroundStyle(.secondary).padding(.top, 4)
-            }.frame(maxWidth: 760).padding(28).frame(maxWidth: .infinity)
-        }.background(Color(nsColor: .windowBackgroundColor))
+                    Text(profile.name.uppercased()).font(.system(size: 28, weight: .heavy, design: .rounded)).tracking(1.2).lineLimit(2)
+                    Text(core.statusLine).font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(core.isOnline ? Nebula.mintInk : Nebula.muted)
+                }
+                Spacer(minLength: 0)
+                Button { editingProfile = profile; editing = true } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .medium)).frame(width: 20, height: 20)
+                }.buttonStyle(NebulaButtonStyle()).help("Edit profile name and icon").accessibilityLabel("Edit profile")
+            }
+            if profile.archived {
+                Text("Your data is still here. Restore this profile to open it again.").foregroundStyle(Nebula.muted)
+                Button("Restore profile") { model.archive(profile) }.buttonStyle(NebulaButtonStyle(prominent: true))
+            } else {
+                HStack(spacing: 10) {
+                    Button { model.open(profile) } label: {
+                        Label(model.opening.contains(profile.id) ? "Opening..." : running ? "Focus Bridge" : "Launch Core",
+                              systemImage: running ? "arrow.up.forward.app" : "play.fill")
+                    }.buttonStyle(NebulaButtonStyle(prominent: true)).disabled(!model.canOpen(profile))
+                    if running || model.quitting.contains(profile.id) {
+                        Button { model.quit(profile) } label: {
+                            Label(model.quitting.contains(profile.id) ? "Quitting..." : "Quit Claude", systemImage: "xmark")
+                        }.buttonStyle(NebulaButtonStyle()).disabled(!model.canQuit(profile))
+                    }
+                    Button(model.exporting.contains(profile.id) ? "Creating launcher..." : "Create launcher...") { model.export(profile) }
+                        .buttonStyle(NebulaButtonStyle()).disabled(model.exporting.contains(profile.id))
+                }
+                HStack(alignment: .top, spacing: 14) {
+                    ProfileInfoCard(
+                        title: profile.isMain ? "Regular Claude App" : "Set up this account", symbol: "person.crop.circle",
+                        text: profile.isMain ? "This opens or focuses your normal Claude instance, with your existing login, conversations, and Cowork sessions." : "Open Claude and sign in to the account you want here. Use an email code when offered. Browser sign-in may return to another open Claude window.",
+                        note: profile.isMain ? "No separate data folder or new sign-in is needed." : "This profile starts fresh. Your existing Claude account stays in its original app.")
+                    ProfileInfoCard(
+                        title: "Parallel Cowork Isolation", symbol: "checklist",
+                        text: "Sign in to both profiles, run a small Cowork task in each using different folders, then quit and reopen each session.",
+                        note: "Repeat this check for each new account. Local Chrome-extension pairing may be unavailable in separate profiles.")
+                }
+            }
+            Rectangle().fill(Nebula.line).frame(height: 1)
+            HStack(spacing: 18) {
+                if !profile.archived {
+                    Button { model.reveal(profile) } label: { Label("Open Data Vault", systemImage: "folder") }
+                    if !profile.isMain {
+                        Button { archiveCandidate = profile } label: { Label("Archive...", systemImage: "archivebox") }
+                    }
+                }
+                Spacer(minLength: 12)
+                Text("Claude \(model.version) \u{00B7} \(AppMetadata.displayName) \(AppMetadata.displayVersion)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Nebula.muted.opacity(0.8))
+            }.buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(Nebula.muted)
+        }
+        .padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Nebula.deck, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Nebula.line))
+    }
+
+    private var roster: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("CORE ROSTER").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1.8).foregroundStyle(Nebula.muted)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 14)], spacing: 14) {
+                ForEach(model.visibleProfiles) { profile in
+                    let core = state(profile)
+                    let selected = model.selected == profile.id
+                    Button { model.selected = profile.id } label: {
+                        HStack(spacing: 12) {
+                            ProfileBadge(profile: profile, size: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(profile.name.uppercased()).font(.system(size: 13, weight: .bold, design: .rounded)).tracking(0.8).lineLimit(2)
+                                Text(profile.isMain ? "Main Claude" : "Separate login")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Nebula.muted)
+                            }
+                            Spacer(minLength: 4)
+                            NebulaChip(text: core.chip, online: core.isOnline)
+                        }
+                        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(selected ? Nebula.card : Nebula.deck, in: RoundedRectangle(cornerRadius: 18))
+                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(selected ? Nebula.rose : Nebula.line, lineWidth: selected ? 2 : 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
     }
 }
 
@@ -435,16 +538,19 @@ private struct ProfileInfoCard: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).foregroundStyle(.tint)
-                .frame(width: 34, height: 34)
-                .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(Nebula.rose)
+                .frame(width: 32, height: 32)
+                .background(Nebula.rose.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 9) {
-                Text(title).font(.system(size: 13, weight: .semibold)).padding(.top, 2)
-                Text(text).font(.system(size: 12)).lineSpacing(4)
-                Text(note).font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
+                Text(title.uppercased()).font(.system(size: 12, weight: .bold, design: .rounded)).tracking(1).padding(.top, 2)
+                Text(text).font(.system(size: 12)).lineSpacing(4).foregroundStyle(Nebula.star)
+                Text(note).font(.system(size: 11)).foregroundStyle(Nebula.muted).lineSpacing(3)
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(22)
+        }
+        .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Nebula.void, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Nebula.line))
     }
 }
 
@@ -636,10 +742,10 @@ struct ProfileEditor: View {
             }
 
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
-            Divider()
+            Rectangle().fill(Nebula.line).frame(height: 1)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(NebulaButtonStyle())
                 Button("Save") {
                     let trimmedCustom = customText.trimmingCharacters(in: .whitespacesAndNewlines)
                     let iconText: String? = showText ? (trimmedCustom.isEmpty ? nil : trimmedCustom) : ""
@@ -659,9 +765,12 @@ struct ProfileEditor: View {
                             }
                         }
                     } else { error = model.error; model.error = nil }
-                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            }.controlSize(.large)
-        }.padding(28).frame(width: 440)
+                }.keyboardShortcut(.defaultAction).buttonStyle(NebulaButtonStyle(prominent: true))
+            }
+        }
+        .padding(28).frame(width: 440)
+        .foregroundStyle(Nebula.star).tint(Nebula.rose)
+        .background(Nebula.void).preferredColorScheme(.dark)
     }
 }
 
@@ -683,7 +792,7 @@ private struct IconPositionGrid: View {
                             selection = position
                         } label: {
                             RoundedRectangle(cornerRadius: 4)
-                                .fill(selected ? Color.accentColor : Color.primary.opacity(0.08))
+                                .fill(selected ? Nebula.rose : Color.primary.opacity(0.08))
                                 .frame(width: 26, height: 20)
                                 .overlay {
                                     Circle()
