@@ -339,6 +339,12 @@ struct LaunchSpec {
         guard !Self.isHelperProcess(arguments) else { return false }
         return data == nil ? flags.isEmpty : flags.count == 1 && flags.first == self.arguments.first
     }
+
+    /// A profile copy that is running without its own data folder. Main is never drifted.
+    func isDriftedProcess(_ arguments: [String]) -> Bool {
+        guard data != nil, let first = arguments.first, ownsExecutable(first), !Self.isHelperProcess(arguments) else { return false }
+        return !matches(arguments)
+    }
 }
 
 enum ProcessArguments {

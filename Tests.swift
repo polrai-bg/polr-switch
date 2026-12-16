@@ -67,6 +67,13 @@ struct Tests {
         check(!spec.matches([spec.executable.path] + spec.arguments + ["--type=renderer"]))
         check(LaunchSpec.isHelperProcess([spec.executable.path, "--type=renderer"]))
         check(!LaunchSpec.isHelperProcess([spec.executable.path] + spec.arguments))
+        check(spec.isDriftedProcess([spec.executable.path]))
+        check(spec.isDriftedProcess([spec.executable.path, "--user-data-dir=/other"]))
+        check(!spec.isDriftedProcess([spec.executable.path] + spec.arguments))
+        check(!spec.isDriftedProcess([spec.executable.path, "--type=renderer"]))
+        check(!spec.isDriftedProcess(["/bin/echo"]))
+        check(!mainSpec.isDriftedProcess([mainSpec.executable.path]))
+        check(!mainSpec.isDriftedProcess([mainSpec.executable.path, "--user-data-dir=/other"]))
         let args = [spec.executable.path, spec.arguments[0], "", "--test"]
         var count = Int32(args.count)
         var buffer = withUnsafeBytes(of: &count) { Array($0) }
@@ -86,6 +93,18 @@ struct Tests {
         let fixtureSpec = LaunchSpec(app: fixtureApp, data: nil)
         check(fixtureSpec.matches([fixtureAlias.appendingPathComponent("Contents/MacOS/Claude").path]))
         check(!fixtureSpec.matches([fixtureAlias.appendingPathComponent("Contents/MacOS/Other").path]))
+        let protectedParent = root.appendingPathComponent("protected-copy", isDirectory: true)
+        let protectedApp = protectedParent.appendingPathComponent("Claude.app", isDirectory: true)
+        try fm.createDirectory(at: protectedApp, withIntermediateDirectories: true)
+        try ClaudeLauncher.setCopyImmutable(protectedApp, immutable: true)
+        var protectedInfo = stat()
+        check(lstat(protectedParent.path, &protectedInfo) == 0)
+        check(protectedInfo.st_flags & UInt32(UF_IMMUTABLE) != 0)
+        rejects { try Data("nope".utf8).write(to: protectedParent.appendingPathComponent("ShipIt.app")) }
+        try ClaudeLauncher.setCopyImmutable(protectedApp, immutable: false)
+        check(lstat(protectedParent.path, &protectedInfo) == 0)
+        check(protectedInfo.st_flags & UInt32(UF_IMMUTABLE) == 0)
+        try Data("ok".utf8).write(to: protectedParent.appendingPathComponent("allowed"))
 
         let original = try Data(contentsOf: store.registryURL)
         try Data("broken".utf8).write(to: store.registryURL)

@@ -12,6 +12,8 @@ final class ProfilesModel: ObservableObject {
     @Published var opening: Set<UUID> = []
     @Published var quitting: Set<UUID> = []
     @Published var exporting: Set<UUID> = []
+    private var lastDriftRecovery: [UUID: Date] = [:]
+    private var driftWarned: Set<UUID> = []
     @Published var error: String?
     @Published var statusError: String?
     @Published var available = false
@@ -65,6 +67,33 @@ final class ProfilesModel: ObservableObject {
             running = found
             statusError = nil
         } catch { statusError = error.localizedDescription }
+        ClaudeLauncher.protectCopies(store, except: opening.union(quitting))
+        recoverDrifted()
+    }
+
+    /// Claude's updater can restart a profile copy without its data folder. Put that window back on the profile.
+    private func recoverDrifted() {
+        let now = Date()
+        for profile in profiles where !profile.isMain && !profile.archived && canOpen(profile) {
+            let spec = ClaudeLauncher.spec(profile, store: store)
+            guard let drifted = try? ClaudeLauncher.driftedInstances(spec), !drifted.isEmpty else { continue }
+            if let previous = lastDriftRecovery[profile.id], now.timeIntervalSince(previous) < 45 {
+                if !driftWarned.contains(profile.id) {
+                    driftWarned.insert(profile.id)
+                    error = "\(profile.name) restarted without its account and did it again. Quit that Claude window, then open the profile from the manager."
+                }
+                continue
+            }
+            driftWarned.remove(profile.id)
+            lastDriftRecovery[profile.id] = now
+            opening.insert(profile.id)
+            let id = profile.id
+            Task {
+                defer { opening.remove(id); refresh() }
+                do { _ = try await ClaudeLauncher.open(id, store: store) }
+                catch { self.error = error.localizedDescription }
+            }
+        }
     }
 
     func canOpen(_ profile: Profile) -> Bool {

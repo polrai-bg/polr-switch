@@ -36,6 +36,21 @@ enum ClaudeLauncher {
         try instances(spec).first
     }
 
+    static func driftedInstances(_ spec: LaunchSpec) throws -> [NSRunningApplication] {
+        var found: [NSRunningApplication] = []
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop") {
+            guard isLiveProcess(app), let path = app.executableURL?.path, spec.ownsExecutable(path) else { continue }
+            let arguments: [String]
+            do { arguments = try ProcessArguments.read(app.processIdentifier) }
+            catch {
+                if isLiveProcess(app) { throw error }
+                continue
+            }
+            if spec.isDriftedProcess(arguments) { found.append(app) }
+        }
+        return found
+    }
+
     /// Asks this profile's Claude process to quit. A cancelled quit stays open. This never force-quits.
     static func quit(_ id: UUID, store: ProfileStore) async throws {
         let lease = try store.operationLease(id)
@@ -55,13 +70,41 @@ enum ClaudeLauncher {
         throw ProfileError.message("Claude is still open for this profile. Finish closing that window if it is asking you to confirm.")
     }
 
+    /// Keeps ShipIt from replacing a profile copy. A replaced copy restarts without the profile argument and opens Main's account.
+    static func setCopyImmutable(_ appURL: URL, immutable: Bool) throws {
+        let parent = appURL.deletingLastPathComponent()
+        var info = stat()
+        guard lstat(parent.path, &info) == 0, (info.st_mode & S_IFMT) != S_IFLNK else {
+            throw ProfileError.message("Could not update this profile's Claude copy. Its app folder is locked.")
+        }
+        var flags = info.st_flags
+        if immutable { flags |= UInt32(UF_IMMUTABLE) } else { flags &= ~UInt32(UF_IMMUTABLE) }
+        guard lchflags(parent.path, flags) == 0 else {
+            throw ProfileError.message("Could not update this profile's Claude copy. Its app folder is locked.")
+        }
+    }
+
+    static func protectCopies(_ store: ProfileStore, except: Set<UUID> = []) {
+        guard let profiles = try? store.load() else { return }
+        for profile in profiles where !profile.isMain && !profile.archived && !except.contains(profile.id) {
+            let copy = spec(profile, store: store).app
+            guard FileManager.default.fileExists(atPath: copy.path) else { continue }
+            try? setCopyImmutable(copy, immutable: true)
+        }
+    }
+
     private static func prepareCopy(_ target: URL, store: ProfileStore) async throws {
         let fm = FileManager.default
         let parent = target.deletingLastPathComponent()
         try store.privateDirectory(parent)
         try store.rejectSymlink(target, message: "The profile app must not be a symbolic link.")
         if Bundle(url: target)?.bundleIdentifier == "com.anthropic.claudefordesktop",
-           Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version { return }
+           Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version {
+            try? setCopyImmutable(target, immutable: true)
+            return
+        }
+        try setCopyImmutable(target, immutable: false)
+        defer { try? setCopyImmutable(target, immutable: true) }
         let stage = parent.appendingPathComponent("staging-\(UUID().uuidString).app")
         let previous = parent.appendingPathComponent("Previous Claude.app")
         defer { try? fm.removeItem(at: stage) }
@@ -89,6 +132,7 @@ enum ClaudeLauncher {
         }
         let spec = spec(profile, store: store)
         var existing: NSRunningApplication?
+        var drifted: [NSRunningApplication] = []
         for candidate in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop") {
             guard isLiveProcess(candidate), let path = candidate.executableURL?.path, spec.ownsExecutable(path) else { continue }
             let arguments: [String]
@@ -99,10 +143,28 @@ enum ClaudeLauncher {
                 throw error
             }
             if LaunchSpec.isHelperProcess(arguments) { continue }
-            guard spec.matches(arguments) else {
+            if spec.matches(arguments) {
+                existing = existing ?? candidate
+            } else if spec.isDriftedProcess(arguments) {
+                drifted.append(candidate)
+            } else {
                 throw ProfileError.message("A Claude window at this app path is using another profile. Quit that window, then reopen it through its named launcher.")
             }
-            existing = existing ?? candidate
+        }
+        if !drifted.isEmpty {
+            for app in drifted {
+                guard app.terminate() else {
+                    throw ProfileError.message("This profile's Claude restarted without its account. Quit that window, then open the profile again.")
+                }
+            }
+            for _ in 0..<40 {
+                if drifted.allSatisfy({ !isLiveProcess($0) }) { break }
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard drifted.allSatisfy({ !isLiveProcess($0) }) else {
+                throw ProfileError.message("This profile's Claude restarted without its account and would not close. Force quit that window, then open the profile again.")
+            }
+            existing = nil
         }
         if !profile.isMain && existing == nil {
             let legacy = LaunchSpec(app: app, data: store.dataURL(id))
