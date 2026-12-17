@@ -74,7 +74,8 @@ enum ClaudeLauncher {
     static func setCopyImmutable(_ appURL: URL, immutable: Bool) throws {
         let parent = appURL.deletingLastPathComponent()
         var info = stat()
-        guard lstat(parent.path, &info) == 0, (info.st_mode & S_IFMT) != S_IFLNK else {
+        guard lstat(parent.path, &info) == 0 else { return }
+        guard (info.st_mode & S_IFMT) != S_IFLNK else {
             throw ProfileError.message("Could not update this profile's Claude copy. Its app folder is locked.")
         }
         var flags = info.st_flags
@@ -96,15 +97,15 @@ enum ClaudeLauncher {
     private static func prepareCopy(_ target: URL, store: ProfileStore) async throws {
         let fm = FileManager.default
         let parent = target.deletingLastPathComponent()
+        // Unlock before createDirectory or setAttributes. UF_IMMUTABLE blocks both.
+        try setCopyImmutable(target, immutable: false)
+        defer { try? setCopyImmutable(target, immutable: true) }
         try store.privateDirectory(parent)
         try store.rejectSymlink(target, message: "The profile app must not be a symbolic link.")
         if Bundle(url: target)?.bundleIdentifier == "com.anthropic.claudefordesktop",
            Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version {
-            try? setCopyImmutable(target, immutable: true)
             return
         }
-        try setCopyImmutable(target, immutable: false)
-        defer { try? setCopyImmutable(target, immutable: true) }
         let stage = parent.appendingPathComponent("staging-\(UUID().uuidString).app")
         let previous = parent.appendingPathComponent("Previous Claude.app")
         defer { try? fm.removeItem(at: stage) }
@@ -173,7 +174,12 @@ enum ClaudeLauncher {
             }
             try await prepareCopy(spec.app, store: store)
         }
-        try ProfileArtwork.apply(to: profile, store: store)
+        if !profile.isMain {
+            // setIcon writes Icon\r beside Claude.app. That needs a writable apps/<id> folder.
+            try setCopyImmutable(spec.app, immutable: false)
+            defer { try? setCopyImmutable(spec.app, immutable: true) }
+            try ProfileArtwork.apply(to: profile, store: store)
+        }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = false
         config.allowsRunningApplicationSubstitution = false

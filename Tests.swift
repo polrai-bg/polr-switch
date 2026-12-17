@@ -101,9 +101,11 @@ struct Tests {
         check(lstat(protectedParent.path, &protectedInfo) == 0)
         check(protectedInfo.st_flags & UInt32(UF_IMMUTABLE) != 0)
         rejects { try Data("nope".utf8).write(to: protectedParent.appendingPathComponent("ShipIt.app")) }
+        rejects { try store.privateDirectory(protectedParent) }
         try ClaudeLauncher.setCopyImmutable(protectedApp, immutable: false)
         check(lstat(protectedParent.path, &protectedInfo) == 0)
         check(protectedInfo.st_flags & UInt32(UF_IMMUTABLE) == 0)
+        try store.privateDirectory(protectedParent)
         try Data("ok".utf8).write(to: protectedParent.appendingPathComponent("allowed"))
 
         let original = try Data(contentsOf: store.registryURL)
