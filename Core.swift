@@ -95,6 +95,7 @@ final class ProfileStore {
     let root: URL
     private let fm = FileManager.default
     var registryURL: URL { root.appendingPathComponent("profiles.json") }
+    var backupURL: URL { root.appendingPathComponent("profiles.json.bak") }
 
     init(root: URL) {
         let standardized = root.standardizedFileURL
@@ -155,7 +156,7 @@ final class ProfileStore {
         }
         let registry: Registry
         do { registry = try JSONDecoder().decode(Registry.self, from: Data(contentsOf: registryURL)) }
-        catch { throw ProfileError.message("The profile registry could not be read. It has been left untouched. Restore profiles.json from a backup before continuing.") }
+        catch { throw ProfileError.message("The profile registry could not be read. It has been left untouched. Quit this app, then replace profiles.json with a copy of profiles.json.bak from the same folder.") }
         guard [1, 2].contains(registry.version),
               Set(registry.profiles.map(\.id)).count == registry.profiles.count,
               registry.profiles.filter(\.isMain).count <= 1 else {
@@ -185,6 +186,16 @@ final class ProfileStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(registry).write(to: registryURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: registryURL.path)
+        backUpRegistry()
+    }
+
+    /// Call only after a successful read or write. Best effort: the registry is already saved, so a failure here must not report a failed save.
+    private func backUpRegistry() {
+        do {
+            try rejectSymlink(backupURL)
+            try Data(contentsOf: registryURL).write(to: backupURL, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
+        } catch { }
     }
 
     func load() throws -> [Profile] { try locked { try read().profiles } }
@@ -203,7 +214,10 @@ final class ProfileStore {
                 } else {
                     registry.profiles.insert(Profile(id: UUID(), name: "Main", color: .blue, usesDefaultProfile: true), at: 0)
                 }
-            } else { return }
+            } else {
+                if !fm.fileExists(atPath: backupURL.path) { backUpRegistry() }
+                return
+            }
             registry.version = 2
             try write(registry)
         }

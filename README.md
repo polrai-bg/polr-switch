@@ -83,6 +83,7 @@ The app's storage directory and bundle identifier retain their original names to
 ```text
 ~/Library/Application Support/Claude Profiles/
   profiles.json
+  profiles.json.bak        last good copy of the registry
   profiles/<UUID>/desktop/
   apps/<UUID>/Claude.app
 ```

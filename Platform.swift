@@ -5,7 +5,17 @@ import Darwin
 enum ClaudeLauncher {
     static let app = URL(fileURLWithPath: "/Applications/Claude.app", isDirectory: true)
 
-    static var version: String { Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Not installed" }
+    static var version: String { version(of: app) ?? "Not installed" }
+
+    /// Reads Info.plist from disk. Bundle caches it for the life of the process, which hides Claude updates.
+    private static func info(_ app: URL, _ key: String) -> String? {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else { return nil }
+        return plist[key] as? String
+    }
+
+    static func version(of app: URL) -> String? { info(app, "CFBundleShortVersionString") }
+    private static func isClaude(_ app: URL) -> Bool { info(app, "CFBundleIdentifier") == "com.anthropic.claudefordesktop" }
 
     static func spec(_ profile: Profile, store: ProfileStore) -> LaunchSpec {
         let copy = store.root.appendingPathComponent("apps/\(profile.id.uuidString)/Claude.app", isDirectory: true)
@@ -80,21 +90,31 @@ enum ClaudeLauncher {
         }
         var flags = info.st_flags
         if immutable { flags |= UInt32(UF_IMMUTABLE) } else { flags &= ~UInt32(UF_IMMUTABLE) }
+        guard flags != info.st_flags else { return }
         guard lchflags(parent.path, flags) == 0 else {
             throw ProfileError.message("Could not update this profile's Claude copy. Its app folder is locked.")
         }
     }
 
-    static func protectCopies(_ store: ProfileStore, except: Set<UUID> = []) {
+    private static func isUnlocked(_ copy: URL) -> Bool {
+        var info = stat()
+        return lstat(copy.deletingLastPathComponent().path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) == 0
+    }
+
+    static func protectCopies(_ store: ProfileStore) {
         guard let profiles = try? store.load() else { return }
-        for profile in profiles where !profile.isMain && !profile.archived && !except.contains(profile.id) {
+        for profile in profiles where !profile.isMain && !profile.archived {
             let copy = spec(profile, store: store).app
-            guard FileManager.default.fileExists(atPath: copy.path) else { continue }
+            // Check the flag first, so routine polling never holds a lease that a launcher needs.
+            guard FileManager.default.fileExists(atPath: copy.path), isUnlocked(copy),
+                  let lease = try? store.operationLease(profile.id) else { continue }
+            defer { lease.release() }
             try? setCopyImmutable(copy, immutable: true)
         }
     }
 
-    private static func prepareCopy(_ target: URL, store: ProfileStore) async throws {
+    /// The caller must hold this profile's operation lease.
+    static func prepareCopy(_ target: URL, from source: URL, store: ProfileStore) async throws {
         let fm = FileManager.default
         let parent = target.deletingLastPathComponent()
         // Unlock before createDirectory or setAttributes. UF_IMMUTABLE blocks both.
@@ -102,14 +122,16 @@ enum ClaudeLauncher {
         defer { try? setCopyImmutable(target, immutable: true) }
         try store.privateDirectory(parent)
         try store.rejectSymlink(target, message: "The profile app must not be a symbolic link.")
-        if Bundle(url: target)?.bundleIdentifier == "com.anthropic.claudefordesktop",
-           Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version {
-            return
+        // The lease rules out a live staging copy, so any that remain are from an interrupted refresh.
+        for item in (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
+        where item.lastPathComponent.hasPrefix("staging-") && item.pathExtension == "app" {
+            try? fm.removeItem(at: item)
         }
+        if isClaude(target), let current = version(of: target), current == version(of: source) { return }
         let stage = parent.appendingPathComponent("staging-\(UUID().uuidString).app")
         let previous = parent.appendingPathComponent("Previous Claude.app")
         defer { try? fm.removeItem(at: stage) }
-        try await runLocalTool("/bin/cp", ["-cR", app.path, stage.path])
+        try await runLocalTool("/bin/cp", ["-cR", source.path, stage.path])
         try await runLocalTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", stage.path])
         if fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
         let replacing = fm.fileExists(atPath: target.path)
@@ -127,7 +149,7 @@ enum ClaudeLauncher {
         defer { lease.release() }
         let profile = try store.profile(id)
         if !profile.isMain { _ = try store.prepare(id) }
-        guard Bundle(url: app)?.bundleIdentifier == "com.anthropic.claudefordesktop",
+        guard isClaude(app),
               FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Claude").path) else {
             throw ProfileError.message("Install Claude Desktop in Applications before opening a profile.")
         }
@@ -172,7 +194,7 @@ enum ClaudeLauncher {
             guard try running(legacy) == nil else {
                 throw ProfileError.message("Quit this profile's older Claude window before opening its updated app copy. Its data is preserved.")
             }
-            try await prepareCopy(spec.app, store: store)
+            try await prepareCopy(spec.app, from: app, store: store)
         }
         if !profile.isMain {
             // setIcon writes Icon\r beside Claude.app. That needs a writable apps/<id> folder.

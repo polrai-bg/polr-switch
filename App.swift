@@ -67,7 +67,7 @@ final class ProfilesModel: ObservableObject {
             running = found
             statusError = nil
         } catch { statusError = error.localizedDescription }
-        ClaudeLauncher.protectCopies(store, except: opening.union(quitting))
+        ClaudeLauncher.protectCopies(store)
         recoverDrifted()
     }
 
