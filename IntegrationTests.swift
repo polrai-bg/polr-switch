@@ -7,7 +7,7 @@ struct IntegrationTests {
         guard let tiff = application.icon?.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff),
               let actual = bitmap.colorAt(x: bitmap.pixelsWide / 4, y: bitmap.pixelsHigh / 4)?.usingColorSpace(.deviceRGB),
-              let png = ProfileArtwork.png(label: "I", color: color, size: 512),
+              let png = ProfileArtwork.png(text: "I", color: color, size: 512),
               let expectedTIFF = NSImage(data: png)?.tiffRepresentation,
               let expectedBitmap = NSBitmapImageRep(data: expectedTIFF),
               let expected = expectedBitmap.colorAt(x: expectedBitmap.pixelsWide / 4, y: expectedBitmap.pixelsHigh / 4)?.usingColorSpace(.deviceRGB) else {
@@ -27,16 +27,17 @@ struct IntegrationTests {
         print("Disposable integration root: \(root.path)")
         let store = ProfileStore(root: root)
         try store.seed()
-        let aID = try store.save(name: "Integration A \(UUID().uuidString.prefix(6))", color: .blue)
+        let aID = try store.save(name: "Integration A \(UUID().uuidString.prefix(6))", color: .blue, openAtStartup: true)
         let bID = try store.save(name: "Integration B \(UUID().uuidString.prefix(6))", color: .orange)
         let profiles = try [store.profile(aID), store.profile(bID)]
+        precondition(profiles[0].shouldOpenAtStartup == true)
         defer {
             for profile in profiles {
                 if let app = try? ClaudeLauncher.running(ClaudeLauncher.spec(profile, store: store)) { _ = app.terminate() }
             }
         }
         let mainSpec = LaunchSpec(app: ClaudeLauncher.app, data: nil)
-        let originals = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+        let originals = NSRunningApplication.runningApplications(withBundleIdentifier: ClaudeLauncher.bundleIdentifier)
             .filter { app in
                 guard let arguments = try? ProcessArguments.read(app.processIdentifier) else { return false }
                 return mainSpec.matches(arguments)
@@ -44,7 +45,7 @@ struct IntegrationTests {
         let a = try await ClaudeLauncher.open(profiles[0].id, store: store)
         let b = try await ClaudeLauncher.open(profiles[1].id, store: store)
         precondition(a != b && !originals.contains(a) && !originals.contains(b))
-        try await Task.sleep(nanoseconds: 2_000_000_000)
+        try await Task.sleep(for: .seconds(2))
         let again = try await ClaudeLauncher.open(profiles[0].id, store: store)
         precondition(a == again)
         for (profile, pid) in zip(profiles, [a, b]) {
@@ -57,7 +58,7 @@ struct IntegrationTests {
         }
         for _ in 0..<30 {
             if NSRunningApplication(processIdentifier: a)?.isTerminated != false && NSRunningApplication(processIdentifier: b)?.isTerminated != false { break }
-            try await Task.sleep(nanoseconds: 200_000_000)
+            try await Task.sleep(for: .milliseconds(200))
         }
         guard NSRunningApplication(processIdentifier: a)?.isTerminated != false,
               NSRunningApplication(processIdentifier: b)?.isTerminated != false else {

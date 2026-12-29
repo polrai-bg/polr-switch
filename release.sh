@@ -19,6 +19,25 @@ ASSET_NAME="${NAME// /-}"
 ARCHIVE="$ROOT/dist/$ASSET_NAME-$VERSION-macOS-arm64.zip"
 [[ ! -e "$ARCHIVE" ]] || { printf 'Archive already exists: %s\n' "$ARCHIVE" >&2; exit 1; }
 /usr/bin/ditto -c -k --keepParent --norsrc --noextattr --noqtn "$APP_PATH" "$ARCHIVE"
+
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    xcrun notarytool submit "$ARCHIVE" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP_PATH"
+    /usr/sbin/spctl --assess --type execute --verbose "$APP_PATH"
+    rm -f "$ARCHIVE"
+    /usr/bin/ditto -c -k --keepParent --norsrc --noextattr --noqtn "$APP_PATH" "$ARCHIVE"
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+    xcrun notarytool submit "$ARCHIVE" \
+        --apple-id "$APPLE_ID" \
+        --team-id "$APPLE_TEAM_ID" \
+        --password "$APPLE_APP_PASSWORD" \
+        --wait
+    xcrun stapler staple "$APP_PATH"
+    /usr/sbin/spctl --assess --type execute --verbose "$APP_PATH"
+    rm -f "$ARCHIVE"
+    /usr/bin/ditto -c -k --keepParent --norsrc --noextattr --noqtn "$APP_PATH" "$ARCHIVE"
+fi
+
 CHECK_DIR=$(mktemp -d "$ROOT/.build/release-check.XXXXXX")
 trap 'rm -rf "$CHECK_DIR"' EXIT
 /usr/bin/ditto -x -k "$ARCHIVE" "$CHECK_DIR"

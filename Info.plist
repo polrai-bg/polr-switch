@@ -12,4 +12,23 @@
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>ATSApplicationFontsPath</key><string>Fonts</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleURLTypes</key>
+<array>
+	<dict>
+		<key>CFBundleURLName</key>
+		<string>com.polrai.claudeprofiles.switch</string>
+		<key>CFBundleURLSchemes</key>
+		<array>
+			<string>polr-switch</string>
+		</array>
+	</dict>
+	<dict>
+		<key>CFBundleURLName</key>
+		<string>com.polrai.claudeprofiles.claude-relay</string>
+		<key>CFBundleURLSchemes</key>
+		<array>
+			<string>claude</string>
+		</array>
+	</dict>
+</array>
 </dict></plist>

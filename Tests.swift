@@ -359,6 +359,256 @@ struct Tests {
         let icnsAttrs = try fm.attributesOfItem(atPath: icnsURL.path)
         check(((icnsAttrs[.size] as? NSNumber)?.intValue ?? 0) > 0)
 
+        // 1. AppCopy plain macOS vocabulary & formatting checks
+        check(AppCopy.runningCountChip(online: 0, total: 3) == "0 / 3 running")
+        check(AppCopy.runningCountChip(online: 2, total: 3) == "2 / 3 running")
+        check(AppCopy.primaryActionLabel(running: false, opening: false) == "Open Claude")
+        check(AppCopy.primaryActionLabel(running: true, opening: false) == "Focus Claude")
+        check(AppCopy.primaryActionLabel(running: false, opening: true) == "Opening...")
+        check(AppCopy.menuBarOpenLabel(name: "Work", running: false, opening: true) == "Opening Work...")
+        check(AppCopy.statusChip(for: .online) == "Running")
+        check(AppCopy.statusChip(for: .offline) == "Closed")
+        check(AppCopy.statusChip(for: .opening) == "Opening")
+        check(AppCopy.statusChip(for: .exporting) == "Exporting")
+        let bannedJargon = ["nebula bridge", "warp core", "new core", "cores online", "launch core", "focus bridge", "data vault", "core roster"]
+        for copy in AppCopy.allStrings {
+            let lowered = copy.lowercased()
+            for term in bannedJargon {
+                check(!lowered.contains(term))
+            }
+            check(!copy.contains("\u{25CF}") && !copy.contains("\u{25CB}"))
+        }
+
+        // 2. Legacy decoding, launcher path tracking, Main icon lock, and LauncherBundle.refreshAll
+        check(decodedLegacy.profiles[0].launcherPaths == nil)
+        check(decodedLegacy.profiles[0].openAtStartup == nil)
+        check(decodedLegacy.profiles[0].shouldOpenAtStartup == false)
+        check(decodedLegacy.profiles[0].shortcut == nil)
+
+        let mainProfileID = try store.load().first(where: \.isMain)!.id
+        _ = try store.save(
+            id: mainProfileID,
+            name: "Personal",
+            color: .blue,
+            icon: ProfileIconUpdate(text: "IGN", position: .topLeft, image: .set(normalizedData))
+        )
+        let savedMain = try store.profile(mainProfileID)
+        check(savedMain.iconText == nil)
+        check(savedMain.iconImageToken == nil)
+
+        try store.recordLauncherPath(customLauncherURL.path, for: exportCustomID)
+        try store.recordLauncherPath(customLauncherURL.path, for: exportCustomID)
+        let missingLauncherPath = root.appendingPathComponent("Missing Launcher.app").path
+        try store.recordLauncherPath(missingLauncherPath, for: exportCustomID)
+        try store.recordLauncherPath(fixtureApp.path, for: exportCustomID)
+        let tracked = try store.profile(exportCustomID)
+        check(tracked.trackedLauncherPaths.count == 3)
+        check(LauncherBundle.canReplace(at: customLauncherURL, forProfileID: exportCustomID))
+        check(!LauncherBundle.canReplace(at: customLauncherURL, forProfileID: mainProfileID))
+
+        _ = try store.save(id: exportCustomID, name: "Launcher Refreshed", color: .purple)
+        let refreshedProfile = try store.profile(exportCustomID)
+        let refreshReport = await LauncherBundle.refreshAll(for: refreshedProfile, store: store, executableURL: binaryURL, info: plist)
+        check(refreshReport.refreshed.count == 1)
+        check(refreshReport.missing == [missingLauncherPath])
+        check(refreshReport.failed.count == 1)
+        let refreshedPlist = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: customLauncherURL.appendingPathComponent("Contents/Info.plist")),
+            options: [], format: nil) as! [String: Any]
+        check(refreshedPlist["CFBundleDisplayName"] as? String == "\(metadata.name) Launcher Refreshed")
+        check(refreshedPlist["CFBundleURLTypes"] == nil)
+
+        // 3. Rotating 10x registry backups & restoreLatestBackup
+        let backupStoreRoot = root.appendingPathComponent("backup-test", isDirectory: true)
+        let backupStore = ProfileStore(root: backupStoreRoot)
+        try backupStore.seed()
+        for i in 1...13 {
+            _ = try backupStore.save(name: "BackupProfile \(i)", color: .blue)
+        }
+        check(backupStore.backupFiles().count == 10)
+        check(backupStore.hasValidBackup())
+        try Data("{corrupt json".utf8).write(to: backupStore.registryURL)
+        do {
+            _ = try backupStore.load()
+            fatalError("Corrupt registry must fail to load")
+        } catch let err as ProfileError {
+            check(err.isCorruptRegistry)
+        }
+        let restoredProfiles = try backupStore.restoreLatestBackup()
+        check(restoredProfiles.count >= 2)
+        check(try backupStore.load().count == restoredProfiles.count)
+
+        // 4. openAtStartup persistence & archived exclusion + LoginItemManager mock seam
+        _ = try store.save(id: exportCustomID, name: "Launcher Refreshed", color: .purple, openAtStartup: true)
+        check(try store.profile(exportCustomID).shouldOpenAtStartup == true)
+        _ = try store.save(id: exportCustomID, name: "Launcher Refreshed", color: .purple)
+        check(try store.profile(exportCustomID).shouldOpenAtStartup == true)
+        _ = try store.save(id: exportCustomID, name: "Launcher Refreshed", color: .purple, openAtStartup: false)
+        check(try store.profile(exportCustomID).openAtStartup == nil)
+
+        final class MockLoginService: LoginItemService {
+            var status: LoginItemStatus = .notRegistered
+            var openedSettings = false
+            func register() throws { status = .enabled }
+            func unregister() throws { status = .notRegistered }
+            func openSystemSettings() { openedSettings = true }
+        }
+        let mockLogin = MockLoginService()
+        let loginManager = LoginItemManager(service: mockLogin)
+        check(!loginManager.isEnabled)
+        check(try loginManager.setEnabled(true) == .enabled)
+        check(loginManager.isEnabled)
+        check(try loginManager.setEnabled(false) == .notRegistered)
+        loginManager.openSystemSettings()
+        check(mockLogin.openedSettings)
+
+        // 5. MCP server copy (merge, replace, backup, malformed JSON, symlink, busy lease)
+        let mcpMainDir = root.appendingPathComponent("mock-main-claude", isDirectory: true)
+        try fm.createDirectory(at: mcpMainDir, withIntermediateDirectories: true)
+        let mainProfile = try store.profile(mainProfileID)
+        let targetProfile = try store.profile(exportCustomID)
+        let mainMCPURL = store.mcpConfigURL(for: mainProfile, mainConfigRoot: mcpMainDir)
+        let mainMCPContent = """
+        {"mcpServers":{"github":{"command":"npx","args":["-y","server-github"]},"fs":{"command":"npx","args":["fs"]}}}
+        """
+        try Data(mainMCPContent.utf8).write(to: mainMCPURL)
+        let firstCopy = try store.copyMCPServers(from: mainProfile, to: targetProfile, mode: .merge, mainConfigRoot: mcpMainDir)
+        check(firstCopy.copiedCount == 2 && firstCopy.backupFilename == nil)
+
+        let targetMCPURL = store.mcpConfigURL(for: targetProfile, mainConfigRoot: mcpMainDir)
+        let preMergeContent = """
+        {"theme":"dark","mcpServers":{"local":{"command":"node","args":["local.js"]}}}
+        """
+        try Data(preMergeContent.utf8).write(to: targetMCPURL)
+        let mergeResult = try store.copyMCPServers(from: mainProfile, to: targetProfile, mode: .merge, mainConfigRoot: mcpMainDir)
+        check(mergeResult.copiedCount == 2 && mergeResult.backupFilename != nil)
+        let backupMCPURL = targetMCPURL.deletingLastPathComponent().appendingPathComponent(mergeResult.backupFilename!)
+        check(try Data(contentsOf: backupMCPURL) == Data(preMergeContent.utf8))
+        let mergedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: targetMCPURL)) as! [String: Any]
+        check(mergedJSON["theme"] as? String == "dark")
+        let mergedServers = mergedJSON["mcpServers"] as! [String: Any]
+        check(mergedServers["local"] != nil && mergedServers["github"] != nil && mergedServers["fs"] != nil)
+
+        let replaceResult = try store.copyMCPServers(from: mainProfile, to: targetProfile, mode: .replace, mainConfigRoot: mcpMainDir)
+        check(replaceResult.copiedCount == 2 && replaceResult.backupFilename != nil)
+        let replacedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: targetMCPURL)) as! [String: Any]
+        check(replacedJSON["theme"] as? String == "dark")
+        let replacedServers = replacedJSON["mcpServers"] as! [String: Any]
+        check(replacedServers["local"] == nil && replacedServers["github"] != nil)
+
+        try Data("not json".utf8).write(to: targetMCPURL)
+        rejects { _ = try store.copyMCPServers(from: mainProfile, to: targetProfile, mode: .merge, mainConfigRoot: mcpMainDir) }
+        check(try Data(contentsOf: targetMCPURL) == Data("not json".utf8))
+
+        let busyMCPLease = try store.operationLease(targetProfile.id)
+        rejects { _ = try store.copyMCPServers(from: mainProfile, to: targetProfile, mode: .merge, mainConfigRoot: mcpMainDir) }
+        busyMCPLease.release()
+
+        // 6. URL scheme parser, OAuth relay router, and token redaction
+        check(try SwitchURLCommand.parse(URL(string: "polr-switch://open?profile=Work")!) == .open(profile: "Work"))
+        check(try SwitchURLCommand.parse(URL(string: "polr-switch://quit?profile=Work")!) == .quit(profile: "Work"))
+        check(try SwitchURLCommand.parse(URL(string: "polr-switch://show")!) == .show)
+        rejects { _ = try SwitchURLCommand.parse(URL(string: "polr-switch://open")!) }
+        rejects { _ = try SwitchURLCommand.parse(URL(string: "https://example.com")!) }
+        check(ClaudeRelayRouter.isSupportedCallbackURL(URL(string: "claude://oauth?code=secret123")!))
+        check(!ClaudeRelayRouter.isSupportedCallbackURL(URL(string: "https://claude.ai")!))
+        let redacted = ClaudeRelayRouter.redactedURLDescription(URL(string: "claude://auth/callback?code=SUPERSECRET&state=xyz#frag")!)
+        check(!redacted.contains("SUPERSECRET") && !redacted.contains("xyz") && !redacted.contains("frag"))
+        check(ClaudeRelayRouter.decide(armedProfileID: exportCustomID, runningProfileIDs: [mainProfileID, exportCustomID]) == .forward(exportCustomID))
+        check(ClaudeRelayRouter.decide(armedProfileID: nil, runningProfileIDs: [mainProfileID]) == .forward(mainProfileID))
+        check(ClaudeRelayRouter.decide(armedProfileID: nil, runningProfileIDs: [mainProfileID, exportCustomID]) == .choose([mainProfileID, exportCustomID]))
+        check(ClaudeRelayRouter.decide(armedProfileID: nil, runningProfileIDs: []) == .noRunningProfiles)
+
+        // 7. runLocalTool stderr capture
+        do {
+            try await runLocalTool("/bin/sh", ["-c", "echo 'specific tool failure' >&2; exit 7"])
+            fatalError("Expected failure")
+        } catch {
+            check(error.localizedDescription.contains("exit 7"))
+            check(error.localizedDescription.contains("specific tool failure"))
+        }
+
+        // 8. Numeric version comparison, custom Claude validation, and protectCopies without registry.lock
+        check(compareVersions("1.9.0", "1.10.0") == .orderedAscending)
+        check(compareVersions("1.10.0", "1.9.0") == .orderedDescending)
+        check(compareVersions("2.0", "2.0.0") == .orderedSame)
+        check(ClaudeLauncher.isCloneStale(cloneVersion: "1.9.0", installedVersion: "1.10.0"))
+        check(!ClaudeLauncher.isCloneStale(cloneVersion: "1.10.0", installedVersion: "1.10.0"))
+        rejects { try ClaudeLauncher.validateClaudeApp(at: fixtureAlias) }
+        rejects { try ClaudeLauncher.validateClaudeApp(at: fixtureApp) }
+
+        // protectCopies(profiles:store:) must NOT acquire registry.lock
+        let lockFD = Darwin.open(root.appendingPathComponent("registry.lock").path, O_RDWR)
+        check(lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) == 0)
+        ClaudeLauncher.protectCopies(profiles: [refreshedProfile], store: store)
+        flock(lockFD, LOCK_UN)
+        Darwin.close(lockFD)
+
+        // 9. O(N + M) ProcessSnapshotMatcher linear scaling test
+        var synthProfiles: [Profile] = []
+        for i in 0..<20 {
+            synthProfiles.append(Profile(id: UUID(), name: "Synth \(i)", color: .blue, usesDefaultProfile: i == 0 ? true : nil))
+        }
+        var synthProcesses: [ProcessObservation] = []
+        for i in 0..<20 {
+            let p = synthProfiles[i]
+            let s = ClaudeLauncher.spec(p, store: store)
+            synthProcesses.append(ProcessObservation(pid: pid_t(1000 + i), executablePath: s.executable.path))
+            synthProcesses.append(ProcessObservation(pid: pid_t(2000 + i), executablePath: "/Applications/Unrelated\(i).app/Contents/MacOS/App"))
+        }
+        var resolveCount = 0
+        var argReadCount = 0
+        let snapResult = ProcessSnapshotMatcher.match(
+            profiles: synthProfiles,
+            specForProfile: { ClaudeLauncher.spec($0, store: store) },
+            processes: synthProcesses,
+            resolvePath: { path in
+                resolveCount += 1
+                return path
+            },
+            readArguments: { pid in
+                argReadCount += 1
+                let idx = Int(pid - 1000)
+                let s = ClaudeLauncher.spec(synthProfiles[idx], store: store)
+                if idx == 5 { return [s.executable.path] } // drifted non-main
+                if idx == 6 { return [s.executable.path, "--type=renderer"] } // helper
+                return [s.executable.path] + s.arguments
+            },
+            isLiveProcess: { _ in true }
+        )
+        check(resolveCount <= synthProfiles.count + synthProcesses.count)
+        check(argReadCount == synthProfiles.count)
+        check(snapResult.running.contains(synthProfiles[0].id))
+        check(snapResult.drifted.contains(synthProfiles[5].id))
+        check(!snapResult.running.contains(synthProfiles[6].id))
+
+        // 10. Direct NSImage parity, cache hit/invalidation, and IconStamp needsApply
+        ProfileArtwork.clearCaches()
+        let directImg = ProfileArtwork.image(text: "OK", position: .center, color: .green, size: 128)!
+        let pngData = ProfileArtwork.png(text: "OK", position: .center, color: .green, size: 128)!
+        let directRep = NSBitmapImageRep(data: directImg.tiffRepresentation!)!
+        let pngRep = NSBitmapImageRep(data: pngData)!
+        check(directRep.pixelsWide == pngRep.pixelsWide && directRep.pixelsHigh == pngRep.pixelsHigh)
+        let cached1 = ProfileArtwork.cachedBadgeImage(for: refreshedProfile, store: store, size: 80)
+        let cached2 = ProfileArtwork.cachedBadgeImage(for: refreshedProfile, store: store, size: 80)
+        check(cached1 != nil && cached1 === cached2)
+
+        let stampApp = ClaudeLauncher.spec(refreshedProfile, store: store).app
+        try fm.createDirectory(at: stampApp, withIntermediateDirectories: true)
+        check(try ProfileArtwork.needsApply(for: refreshedProfile, store: store) == true)
+        try ProfileArtwork.apply(to: refreshedProfile, store: store)
+        check(try ProfileArtwork.needsApply(for: refreshedProfile, store: store) == false)
+        var changedColorProfile = refreshedProfile
+        changedColorProfile.color = .orange
+        check(try ProfileArtwork.needsApply(for: changedColorProfile, store: store) == true)
+
+        // 11. AppUpdater SHA-256 verification helpers
+        let sampleHash = AppUpdater.sha256Hex(of: Data("polr-switch".utf8))
+        check(sampleHash.count == 64)
+        check(AppUpdater.parseExpectedSHA256(from: "\(sampleHash)  POLR-Switch-0.2.2-macOS-arm64.zip\n") == sampleHash)
+        check(AppUpdater.parseExpectedSHA256(from: "not-a-hash") == nil)
+
+        print("PASS: AppCopy, launcher sync, rotating backups, MCP copy, URL/relay routing, O(N+M) snapshot, direct NSImage cache, icon stamps, and updater checks")
         print("PASS: custom icon text, 9-position placement, background images, normalization, symlink rejection, and launcher export")
         print("PASS: cross-process lifecycle exclusion, archive/open coordination, metadata inheritance, and async tool errors")
         print("PASS: registry integrity, stable IDs, names, archive/restore, exact launch matching, process parsing, locking, and symlink rejection")

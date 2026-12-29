@@ -25,23 +25,27 @@ Existing profile data and logins are preserved. Quit and reopen a profile after 
 ## What it does
 
 - Open or focus your usual Claude account without creating a new Main profile.
-- Keep additional accounts signed in through named profiles.
-- Create individual `.app` launchers with colored initials for your Dock. Separate running Claude profiles use the same color and initial; Main keeps the original Claude icon.
-- Rename profiles without moving their data or changing their stable IDs.
-- Archive and restore profiles without deleting their data.
-- Switch profiles from the window or menu bar.
+- Keep additional accounts signed in through named profiles with adaptive Light/Dark macOS appearance and Dynamic Type support.
+- Create individual `.app` launchers with colored initials or custom artwork for your Dock; exported launchers refresh automatically when you edit a profile or upgrade POLR Switch.
+- Route `claude://` browser OAuth callbacks to the intended secondary profile via the built-in **Sign-In Relay**.
+- Copy MCP server configurations between profiles in one click (`Copy MCP Servers From...`) with automatic `0o600` backups.
+- Switch accounts from anywhere with global shortcuts (`⌃⌥⌘M`, `⌃⌥1`–`⌃⌥9`), `polr-switch://` URLs, or the bundled `polr-switch` CLI.
+- Start automatically at login (`Launch at Login`) with per-profile auto-open, stale-clone detection (`Update All`), rotating `profiles.json` backups, and privacy-safe diagnostics export.
+- Rename, archive, and restore profiles without moving or deleting their data.
 
 POLR Switch manages launch paths and profile data directories. It does not handle passwords, read your conversations, proxy requests, rotate accounts, or run its own AI service.
 
 ## Download and install
 
-Version **0.2.2** is available as a ready-to-use Mac download, including the refreshed interface and profile-colored running icons.
+Install via Homebrew Cask:
 
-[Download POLR Switch for Apple Silicon](https://github.com/polrai-bg/polr-switch/releases/download/v0.2.2/POLR-Switch-0.2.2-macOS-arm64.zip) or view the [release notes and checksum](https://github.com/polrai-bg/polr-switch/releases/tag/v0.2.2).
+```sh
+brew install --cask polrai-bg/tap/polr-switch
+```
 
-Unzip, drag **POLR Switch.app** into Applications, and open it. You need macOS 15 or later and Claude Desktop installed. No build tools are needed to use this download.
+Or download directly: [Download POLR Switch for Apple Silicon](https://github.com/polrai-bg/polr-switch/releases/download/v0.2.2/POLR-Switch-0.2.2-macOS-arm64.zip) or view the [release notes and checksum](https://github.com/polrai-bg/polr-switch/releases/tag/v0.2.2).
 
-This preview is ad-hoc signed and **not notarized by Apple**. macOS may block the first launch. Read the [installation guide](docs/INSTALL.md) for Apple's documented first-launch process and the preview's limitations. Intel Macs are not supported by this download.
+Unzip, drag **POLR Switch.app** into Applications, and open it. You need macOS 15 or later and Claude Desktop installed (or choose a custom `Claude.app` path in the app). No build tools are needed to use this download. See the [installation guide](docs/INSTALL.md) for signing, notarization, and built-in update details. Intel Macs are not supported.
 
 ## Build from source
 
