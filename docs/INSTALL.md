@@ -8,6 +8,20 @@
 
 ## Install
 
+### Option 1: Homebrew Cask
+
+```sh
+brew install --cask polrai-bg/tap/polr-switch
+```
+
+To upgrade later:
+
+```sh
+brew upgrade --cask polr-switch
+```
+
+### Option 2: Direct download
+
 1. On the GitHub release page, open **Assets** and download the file ending in `macOS-arm64.zip`. The **Source code** downloads are for developers.
 2. Double-click the ZIP in Finder to extract the app.
 3. Drag the extracted app into your Applications folder and open it.
@@ -15,13 +29,9 @@
 
 No Xcode, Terminal build, API key, or separate server is required to run the downloaded app. Claude accounts, subscriptions, and feature availability are handled by Claude.
 
-## First-launch warning
+## Signing and notarization
 
-This preview is ad-hoc signed. It is not signed with an Apple Developer ID or notarized by Apple, so macOS may block the first launch. The package's signature checks detect changes to its contents; they do not establish a verified publisher or replace Apple's notarization checks.
-
-If you trust the source and choose to proceed, Apple's documented process is to attempt opening the app, then visit **System Settings > Privacy & Security** and use **Open Anyway** for that specific app. Read the warning before confirming. Managed Macs may disallow this exception. See [Apple's guidance on safely opening Mac apps](https://support.apple.com/en-us/102445).
-
-Do not disable Gatekeeper globally or run commands that remove quarantine attributes. If your policy requires notarized software, wait for a notarized release.
+Tagged releases built with Developer ID signing credentials are notarized and stapled by Apple so they open directly under macOS Gatekeeper. Local builds produced by `bash build.sh` without signing environment variables are ad-hoc signed; if you open a local ad-hoc build on another Mac, visit **System Settings > Privacy & Security** and use **Open Anyway** ([Apple's guidance on safely opening Mac apps](https://support.apple.com/en-us/102445)).
 
 ## Optional checksum verification
 
@@ -29,7 +39,7 @@ Each release includes a `.sha256` file beside the ZIP. Download both into the sa
 
 ## Updating and removing
 
-Quit the profile manager before replacing its app with a newer release. Existing profiles remain in `~/Library/Application Support/Claude Profiles/`. Your regular Claude account stays in Claude's original storage.
+POLR Switch includes a built-in GitHub Releases updater in the menu bar (`Updates: Automatic / Ask First / Off`) that verifies SHA-256 checksums and code signatures before replacing the app bundle, and automatically refreshes older exported Dock launchers on startup. Existing profiles remain in `~/Library/Application Support/Claude Profiles/`. Your regular Claude account stays in Claude's original storage.
 
 After updating from 0.2.x, open the manager and choose **Update launchers** if it appears. Launchers need POLR Switch to stay installed.
 
