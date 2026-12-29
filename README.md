@@ -6,21 +6,25 @@
 
 A native Mac launcher for keeping multiple Claude Desktop accounts organized. Your **Personal / Main** profile opens the normal installed Claude app with your existing login. Additional profiles open separate desktop data directories through their own unchanged, signed copies of Claude.
 
-**v0.2.2 Preview · Apple Silicon · macOS 15+ · SwiftUI · No third-party dependencies**
+**v0.3.0 Preview · Apple Silicon · macOS 15+ · SwiftUI · No third-party dependencies**
 
 POLR Switch is an independent project. It is not affiliated with or endorsed by Anthropic. Claude is a product of Anthropic. No Claude application code or binaries are distributed in this repository.
 
 <p align="center"><img src="assets/screenshot.png" width="800" alt="POLR Switch showing Main running alongside Profile 2 and Profile 3"></p>
-<p align="center"><sub>Example profile names shown for privacy.</sub></p>
+<p align="center"><sub>Example profile names shown for privacy. Screenshot from an earlier preview; the window was redesigned in 0.3.0.</sub></p>
 
-## What's new in v0.2.2
+## What's new in v0.3.0
 
-- A refreshed native interface with a cleaner sidebar, clearer actions, and refined profile cards.
-- Profile-colored icons for running Claude instances, making accounts easier to tell apart in the Dock. Main keeps the standard Claude icon.
-- Green sidebar indicators show which profiles are running.
-- A profile editor that opens with the saved name and color already filled in.
+- A redesigned manager window with every profile and its status in one place.
+- Custom profile icons: add a label of up to six characters, choose its position, or use your own image.
+- Quit a single Claude profile from the window or menu bar.
+- New profiles can create a launcher in `~/Applications` as you save them.
+- Launchers run the installed manager's code, so they stay current. Use **Update launchers** to replace those made by 0.2.x.
+- Claude updates are noticed without restarting POLR Switch, and opening from a launcher no longer conflicts with the open manager.
+- If Claude's updater restarts a profile without its account, the manager reopens it on the right profile.
+- The profile list is backed up to `profiles.json.bak` on every save.
 
-Existing profile data and logins are preserved. Quit and reopen a profile after changing its name or color to refresh its running icon.
+Existing profile data and logins are preserved. Quit and reopen a profile after changing its name or icon to refresh its running icon.
 
 ## What it does
 
@@ -35,9 +39,9 @@ POLR Switch manages launch paths and profile data directories. It does not handl
 
 ## Download and install
 
-Version **0.2.2** is available as a ready-to-use Mac download, including the refreshed interface and profile-colored running icons.
+Version **0.3.0** is a ready-to-use Mac download.
 
-[Download POLR Switch for Apple Silicon](https://github.com/polrai-bg/polr-switch/releases/download/v0.2.2/POLR-Switch-0.2.2-macOS-arm64.zip) or view the [release notes and checksum](https://github.com/polrai-bg/polr-switch/releases/tag/v0.2.2).
+[Download POLR Switch from GitHub Releases](https://github.com/polrai-bg/polr-switch/releases). Under **Assets**, choose the file ending in `macOS-arm64.zip`. Release notes and the checksum are on the same page.
 
 Unzip, drag **POLR Switch.app** into Applications, and open it. You need macOS 15 or later and Claude Desktop installed. No build tools are needed to use this download.
 
@@ -72,7 +76,7 @@ Separate running Claude profiles use their profile color and initial in the Dock
 
 Main opens `/Applications/Claude.app` with no data-directory override. Each additional profile uses an unmodified, signature-verified APFS clone of the installed app and a unique `--user-data-dir` argument. Native Launch Services opens the exact app URL with application substitution disabled. Repeated opens reuse the intended process.
 
-A closed profile copy is refreshed when its version differs from the installed Claude version. Active copies are not replaced. A previous copy is retained during replacement. This is version synchronization, not a guarantee that future Claude releases support the same behavior.
+A closed profile copy is refreshed when its version differs from the installed Claude version. Active copies are not replaced. A previous copy is retained during replacement. Each copy's `apps/<UUID>` folder is locked with the macOS `uchg` flag so Claude's updater cannot replace it and restart without the profile. To delete one of these folders yourself, first run `chflags nouchg` on it. This is version synchronization, not a guarantee that future Claude releases support the same behavior.
 
 Registry writes are atomic and protected by a short lock. A separate per-profile lock coordinates launch, app-copy preparation, and archive operations across the manager and generated launchers. Copying, icon generation, and signing await subprocess completion without blocking the UI. Storage directories use private permissions. Names never become storage paths, and symbolic links are rejected at storage boundaries.
 
