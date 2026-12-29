@@ -21,6 +21,8 @@ final class ProfilesModel: ObservableObject {
         didSet { ensureValidSelection() }
     }
     @Published var version = ClaudeLauncher.version
+    @Published var outdatedLaunchers: [(profile: Profile, url: URL)] = []
+    @Published var updatingLaunchers = false
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
 
@@ -38,6 +40,7 @@ final class ProfilesModel: ObservableObject {
         do { try store.seed(); try reload(); available = true }
         catch { self.error = error.localizedDescription }
         refresh()
+        findOutdatedLaunchers()
         guard timer == nil else { return }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -47,6 +50,24 @@ final class ProfilesModel: ObservableObject {
         }
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
             Task { @MainActor in self.refresh() }
+        }
+    }
+
+    private func findOutdatedLaunchers() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        outdatedLaunchers = profiles.filter { !$0.archived }.flatMap { profile in
+            LauncherBundle.outdated(for: profile, identifier: identifier).map { (profile, $0) }
+        }
+    }
+
+    func updateLaunchers() {
+        guard !updatingLaunchers else { return }
+        updatingLaunchers = true
+        Task {
+            defer { updatingLaunchers = false; findOutdatedLaunchers() }
+            do {
+                for item in outdatedLaunchers { try await LauncherBundle.export(item.profile, to: item.url, store: store) }
+            } catch { self.error = error.localizedDescription }
         }
     }
 
@@ -67,7 +88,7 @@ final class ProfilesModel: ObservableObject {
             running = found
             statusError = nil
         } catch { statusError = error.localizedDescription }
-        ClaudeLauncher.protectCopies(store, except: opening.union(quitting))
+        ClaudeLauncher.protectCopies(store)
         recoverDrifted()
     }
 
@@ -194,8 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task {
                 do {
                     guard let id = UUID(uuidString: text) else { throw ProfileError.message("This launcher has an invalid profile ID.") }
-                    _ = try await ClaudeLauncher.open(id, store: .standard)
+                    try await LauncherBundle.openThroughManager(id)
                 } catch {
+                    NSApp.activate(ignoringOtherApps: true)
                     let alert = NSAlert()
                     alert.messageText = "Could not open Claude profile"
                     alert.informativeText = error.localizedDescription
@@ -211,6 +233,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum Entry {
+    /// Launchers run the installed manager with --open-profile. That path opens one profile and shows no interface.
+    static func main() {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 3, arguments[1] == LauncherBundle.openArgument else { return POLRSwitchApp.main() }
+        Task { @MainActor in
+            do {
+                guard let id = UUID(uuidString: arguments[2]) else { throw ProfileError.message("This launcher has an invalid profile ID.") }
+                _ = try await ClaudeLauncher.open(id, store: .standard)
+                exit(0)
+            } catch {
+                print(error.localizedDescription)
+                exit(1)
+            }
+        }
+        RunLoop.main.run()
+    }
+}
+
 struct POLRSwitchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = ProfilesModel.shared
@@ -373,6 +414,15 @@ struct ProfilesView: View {
                     Label(statusError, systemImage: "exclamationmark.circle").font(Nebula.font(12)).foregroundStyle(.orange)
                     Spacer()
                     Button("Retry") { model.refresh() }.buttonStyle(NebulaButtonStyle())
+                }
+            }
+            if !model.outdatedLaunchers.isEmpty {
+                HStack {
+                    Label("\(model.outdatedLaunchers.count) saved launcher(s) were made by an older version and may not open. Update them in place to keep your Dock icons.",
+                          systemImage: "arrow.triangle.2.circlepath").font(Nebula.font(12)).foregroundStyle(.orange)
+                    Spacer()
+                    Button(model.updatingLaunchers ? "Updating..." : "Update launchers") { model.updateLaunchers() }
+                        .buttonStyle(NebulaButtonStyle()).disabled(model.updatingLaunchers)
                 }
             }
             HStack(alignment: .top, spacing: 16) {
