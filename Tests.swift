@@ -109,9 +109,17 @@ struct Tests {
         try Data("ok".utf8).write(to: protectedParent.appendingPathComponent("allowed"))
 
         let original = try Data(contentsOf: store.registryURL)
+        check(try Data(contentsOf: store.backupURL) == original)
+        check(try fm.attributesOfItem(atPath: store.backupURL.path)[.posixPermissions] as? Int == 0o600)
+        try fm.removeItem(at: store.backupURL)
+        try store.seed()
+        check(try Data(contentsOf: store.backupURL) == original)
         try Data("broken".utf8).write(to: store.registryURL)
         rejects { _ = try store.save(name: "Will not overwrite", color: .blue) }
+        rejects { try store.seed() }
         check(try Data(contentsOf: store.registryURL) == Data("broken".utf8))
+        check(try Data(contentsOf: store.backupURL) == original)
+        print("PASS: registry backup tracks saves and survives a corrupt registry")
         try original.write(to: store.registryURL)
         let fd = Darwin.open(root.appendingPathComponent("registry.lock").path, O_RDWR)
         check(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
@@ -212,6 +220,98 @@ struct Tests {
             try await runLocalTool("/usr/bin/false", [])
             fatalError("Failed subprocess should be reported")
         } catch { check(error.localizedDescription.contains("exit 1")) }
+
+        // Launchers delegate to the installed manager
+        check(!LauncherBundle.isOutdated(exportedURL, for: updatedProfile))
+        var oldInfo = plist
+        oldInfo["POLRLauncherProtocol"] = nil
+        try await LauncherBundle.export(updatedProfile, to: exportedURL, executableURL: binaryURL, info: oldInfo)
+        check(LauncherBundle.isOutdated(exportedURL, for: updatedProfile))
+        check(!LauncherBundle.isOutdated(exportedURL, for: seeded[1]))
+        check(!LauncherBundle.isOutdated(fixtureApp, for: updatedProfile))
+        func fakeManager(_ name: String, _ info: [String: Any]) throws -> URL {
+            let url = root.appendingPathComponent("\(name).app")
+            try fm.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: url.appendingPathComponent("Contents/Info.plist"))
+            return url
+        }
+        let oldManager = try fakeManager("OldManager", oldInfo)
+        let newManager = try fakeManager("NewManager", plist)
+        let launcherID = launcher["CFBundleIdentifier"] as! String
+        check(LauncherBundle.manager(for: launcherID, in: [fixtureApp, exportedURL, oldManager, newManager]) == newManager)
+        check(LauncherBundle.manager(for: launcherID, in: [oldManager]) == nil)
+        let opener = root.appendingPathComponent("opener")
+        func writeOpener(_ body: String) throws {
+            try Data("#!/bin/sh\n\(body)\n".utf8).write(to: opener)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: opener.path)
+        }
+        try writeOpener("[ \"$1\" = --open-profile ] && [ \"$2\" = \(id.uuidString) ]")
+        try await LauncherBundle.runOpener(opener, id)
+        try writeOpener("echo noise >&2; echo Quit Claude first.; exit 1")
+        do {
+            try await LauncherBundle.runOpener(opener, id)
+            fatalError("Opener failure should be reported")
+        } catch { check(error.localizedDescription == "Quit Claude first.") }
+        print("PASS: launchers delegate to a capable manager, report its errors, and outdated launchers are detected")
+
+        // Profile copy refresh, using a signed fixture in place of Claude
+        let refreshID = try store.save(name: "Refresh", color: .blue)
+        let copy = ClaudeLauncher.spec(try store.profile(refreshID), store: store).app
+        let copyParent = copy.deletingLastPathComponent()
+        defer {
+            for profile in (try? store.load()) ?? [] where !profile.isMain {
+                try? ClaudeLauncher.setCopyImmutable(ClaudeLauncher.spec(profile, store: store).app, immutable: false)
+            }
+        }
+        func parentInfo() -> stat {
+            var info = stat()
+            check(lstat(copyParent.path, &info) == 0)
+            return info
+        }
+        func isLocked() -> Bool { parentInfo().st_flags & UInt32(UF_IMMUTABLE) != 0 }
+        let sourceApp = root.appendingPathComponent("Source/Claude.app")
+        func installSource(_ version: String) async throws {
+            try? fm.removeItem(at: sourceApp)
+            let macos = sourceApp.appendingPathComponent("Contents/MacOS")
+            try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+            try fm.copyItem(at: binaryURL, to: macos.appendingPathComponent("Claude"))
+            try PropertyListSerialization.data(fromPropertyList: [
+                "CFBundleIdentifier": "com.anthropic.claudefordesktop", "CFBundleExecutable": "Claude",
+                "CFBundlePackageType": "APPL", "CFBundleShortVersionString": version
+            ], format: .xml, options: 0).write(to: sourceApp.appendingPathComponent("Contents/Info.plist"))
+            try await runLocalTool("/usr/bin/codesign", ["--force", "--sign", "-", sourceApp.path])
+        }
+        try await installSource("1.0")
+        try await ClaudeLauncher.prepareCopy(copy, from: sourceApp, store: store)
+        check(ClaudeLauncher.version(of: copy) == "1.0")
+        check(isLocked())
+
+        // A manager poll must not lock the folder while another process refreshes it.
+        let refreshLease = try store.operationLease(refreshID)
+        try ClaudeLauncher.setCopyImmutable(copy, immutable: false)
+        ClaudeLauncher.protectCopies(store)
+        check(!isLocked())
+        let orphan = copyParent.appendingPathComponent("staging-orphan.app")
+        try fm.createDirectory(at: orphan, withIntermediateDirectories: true)
+        refreshLease.release()
+        ClaudeLauncher.protectCopies(store)
+        check(isLocked())
+        try store.operationLease(refreshID).release()
+        let lockedAt = parentInfo().st_ctimespec
+        ClaudeLauncher.protectCopies(store)
+        check(parentInfo().st_ctimespec.tv_sec == lockedAt.tv_sec && parentInfo().st_ctimespec.tv_nsec == lockedAt.tv_nsec)
+
+        // An update installed while this process runs must be noticed, and leftovers removed.
+        try await installSource("2.0")
+        try await ClaudeLauncher.prepareCopy(copy, from: sourceApp, store: store)
+        check(ClaudeLauncher.version(of: copy) == "2.0")
+        check(isLocked())
+        check(try fm.contentsOfDirectory(atPath: copyParent.path) == ["Claude.app"])
+        let inode = try fm.attributesOfItem(atPath: copy.path)[.systemFileNumber] as? Int
+        try await ClaudeLauncher.prepareCopy(copy, from: sourceApp, store: store)
+        check(try fm.attributesOfItem(atPath: copy.path)[.systemFileNumber] as? Int == inode)
+        print("PASS: profile copies refresh after live updates, respect the lifecycle lease, and clear stale staging")
 
         // Icon customization tests
         check(try checkedIconText(nil) == nil)

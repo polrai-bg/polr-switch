@@ -41,6 +41,8 @@ Each release includes a `.sha256` file beside the ZIP. Download both into the sa
 
 POLR Switch includes a built-in GitHub Releases updater in the menu bar (`Updates: Automatic / Ask First / Off`) that verifies SHA-256 checksums and code signatures before replacing the app bundle, and automatically refreshes older exported Dock launchers on startup. Existing profiles remain in `~/Library/Application Support/Claude Profiles/`. Your regular Claude account stays in Claude's original storage.
 
+After updating from 0.2.x, open the manager and choose **Update launchers** if it appears. Launchers need POLR Switch to stay installed.
+
 Removing the manager or a generated launcher does not erase account data. Archiving a profile also preserves its files.
 
 ## Preview limits

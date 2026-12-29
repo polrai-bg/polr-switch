@@ -47,6 +47,8 @@ final class ProfilesModel: ObservableObject {
     @Published var showArchived = false {
         didSet { ensureValidSelection() }
     }
+    @Published var outdatedLaunchers: [(profile: Profile, url: URL)] = []
+    @Published var updatingLaunchers = false
 
     @Published var launchAtLogin = false
     @Published var launchAtLoginRequiresApproval = false
@@ -109,6 +111,7 @@ final class ProfilesModel: ObservableObject {
         attemptStartupLoad()
         refresh()
         reconfigureHotKeys()
+        findOutdatedLaunchers()
         if available {
             openStartupProfilesOnce()
             refreshStaleLaunchersInBackground()
@@ -153,10 +156,37 @@ final class ProfilesModel: ObservableObject {
         }
     }
 
+    private func findOutdatedLaunchers() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        outdatedLaunchers = profiles.filter { !$0.archived }.flatMap { profile in
+            LauncherBundle.outdated(for: profile, identifier: identifier).map { (profile, $0) }
+        }
+    }
+
+    func updateLaunchers() {
+        guard !updatingLaunchers else { return }
+        updatingLaunchers = true
+        Task {
+            defer { updatingLaunchers = false; findOutdatedLaunchers() }
+            do {
+                let items = outdatedLaunchers
+                for item in items {
+                    try await LauncherBundle.export(item.profile, to: item.url, store: store)
+                }
+                if !items.isEmpty {
+                    showToast("Updated \(items.count) launcher\(items.count == 1 ? "" : "s").")
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     func retryStartup() {
         attemptStartupLoad()
         refresh()
         reconfigureHotKeys()
+        findOutdatedLaunchers()
         if available {
             openStartupProfilesOnce()
             showToast("Profiles loaded.")
@@ -173,6 +203,7 @@ final class ProfilesModel: ObservableObject {
             hasValidBackup = store.hasValidBackup()
             refresh()
             reconfigureHotKeys()
+            findOutdatedLaunchers()
             showToast("Restored profiles from latest backup.")
         } catch {
             self.error = error.localizedDescription
@@ -831,8 +862,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task {
                 do {
                     guard let id = UUID(uuidString: text) else { throw ProfileError.message("This launcher has an invalid profile ID.") }
-                    _ = try await ClaudeLauncher.open(id, store: .standard)
+                    try await LauncherBundle.openThroughManager(id)
                 } catch {
+                    NSApp.activate()
                     let alert = NSAlert()
                     alert.messageText = "Could not open Claude profile"
                     alert.informativeText = error.localizedDescription
@@ -855,6 +887,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum Entry {
+    /// Launchers run the installed manager with --open-profile. That path opens one profile and shows no interface.
+    static func main() {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 3, arguments[1] == LauncherBundle.openArgument else { return POLRSwitchApp.main() }
+        Task { @MainActor in
+            do {
+                guard let id = UUID(uuidString: arguments[2]) else { throw ProfileError.message("This launcher has an invalid profile ID.") }
+                _ = try await ClaudeLauncher.open(id, store: .standard)
+                exit(0)
+            } catch {
+                print(error.localizedDescription)
+                exit(1)
+            }
+        }
+        RunLoop.main.run()
+    }
+}
+
 struct POLRSwitchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = ProfilesModel.shared
@@ -1509,6 +1560,21 @@ struct ProfilesView: View {
                     snoozedUpdateUntil = Date().addingTimeInterval(86_400).timeIntervalSince1970
                 }
                 .buttonStyle(NebulaButtonStyle())
+            }
+        }
+
+        if !model.outdatedLaunchers.isEmpty {
+            let count = model.outdatedLaunchers.count
+            inlineBanner(
+                icon: "arrow.triangle.2.circlepath",
+                message: "\(count) saved launcher\(count == 1 ? "" : "s") were made by an older version and may not open. Update them in place to keep your Dock icons.",
+                fg: theme.warning,
+                bg: theme.warningSurface,
+                border: theme.warningBorder
+            ) {
+                Button(model.updatingLaunchers ? "Updating..." : "Update launchers") { model.updateLaunchers() }
+                    .buttonStyle(NebulaButtonStyle(role: .prominent))
+                    .disabled(model.updatingLaunchers)
             }
         }
 

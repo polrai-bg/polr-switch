@@ -1,7 +1,14 @@
 import Foundation
 
+/// Reads Info.plist from disk. Bundle caches it for the life of the process, which hides app updates.
+func bundleInfo(_ app: URL) -> [String: Any]? {
+    guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { return nil }
+    return try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+}
+
 struct AppMetadata: Sendable {
     private let info: [String: String]
+    let launcherProtocol: Int?
     let name: String
     let executable: String
     let identifier: String
@@ -24,6 +31,7 @@ struct AppMetadata: Sendable {
             strings["CFBundlePackageType"] = packageType
         }
         self.info = strings
+        self.launcherProtocol = info["POLRLauncherProtocol"] as? Int
         name = strings["CFBundleName"]!
         executable = strings["CFBundleExecutable"]!
         identifier = strings["CFBundleIdentifier"]!
@@ -33,6 +41,9 @@ struct AppMetadata: Sendable {
 
     func launcherInfo(_ profile: Profile) -> [String: Any] {
         var result: [String: Any] = info
+        if let launcherProtocol {
+            result["POLRLauncherProtocol"] = launcherProtocol
+        }
         result.removeValue(forKey: "CFBundleURLTypes")
         result["CFBundleIdentifier"] = "\(identifier).profile.\(profile.id.uuidString.lowercased())"
         result["CFBundleDisplayName"] = "\(name) \(profile.name)"

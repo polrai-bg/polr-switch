@@ -173,6 +173,7 @@ final class ProfileStore: @unchecked Sendable {
     private let fm = FileManager.default
     var registryURL: URL { root.appendingPathComponent("profiles.json") }
     var backupsURL: URL { root.appendingPathComponent("backups", isDirectory: true) }
+    var backupURL: URL { root.appendingPathComponent("profiles.json.bak") }
     private static let maxBackups = 10
     private static let maxMCPConfigBytes = 5_242_880
 
@@ -235,7 +236,7 @@ final class ProfileStore: @unchecked Sendable {
         let registry: Registry
         do { registry = try JSONDecoder().decode(Registry.self, from: Data(contentsOf: url)) }
         catch {
-            throw ProfileError.corruptRegistry("The profile registry could not be read. It has been left untouched. Restore profiles.json from a backup before continuing.")
+            throw ProfileError.corruptRegistry("The profile registry could not be read. It has been left untouched. Restore profiles.json from a backup (or replace it with profiles.json.bak) before continuing.")
         }
         guard [1, 2].contains(registry.version),
               Set(registry.profiles.map(\.id)).count == registry.profiles.count,
@@ -365,6 +366,16 @@ final class ProfileStore: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(registry).write(to: registryURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: registryURL.path)
+        backUpRegistry()
+    }
+
+    /// Call only after a successful read or write. Best effort: the registry is already saved, so a failure here must not report a failed save.
+    private func backUpRegistry() {
+        do {
+            try rejectSymlink(backupURL)
+            try Data(contentsOf: registryURL).write(to: backupURL, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
+        } catch { }
     }
 
     func load() throws -> [Profile] { try locked { try read().profiles } }
@@ -383,7 +394,10 @@ final class ProfileStore: @unchecked Sendable {
                 } else {
                     registry.profiles.insert(Profile(id: UUID(), name: "Main", color: .blue, usesDefaultProfile: true), at: 0)
                 }
-            } else { return }
+            } else {
+                if !fm.fileExists(atPath: backupURL.path) { backUpRegistry() }
+                return
+            }
             registry.version = 2
             try write(registry)
         }

@@ -30,6 +30,14 @@ enum ClaudeLauncher {
         return defaultApp
     }
 
+    static func version(of app: URL) -> String? {
+        bundleInfo(app)?["CFBundleShortVersionString"] as? String
+    }
+
+    private static func isClaude(_ app: URL) -> Bool {
+        bundleInfo(app)?["CFBundleIdentifier"] as? String == bundleIdentifier
+    }
+
     static func validateClaudeApp(at url: URL) throws {
         let standardized = url.standardizedFileURL
         var info = stat()
@@ -43,7 +51,7 @@ enum ClaudeLauncher {
         var execInfo = stat()
         guard Darwin.lstat(executable.path, &execInfo) == 0,
               (execInfo.st_mode & S_IFMT) != S_IFLNK,
-              Bundle(url: standardized)?.bundleIdentifier == bundleIdentifier,
+              isClaude(standardized),
               FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw ProfileError.message("Selected app is not a valid Claude Desktop bundle.")
         }
@@ -68,7 +76,7 @@ enum ClaudeLauncher {
 
     static var version: String {
         guard isValidClaudeApp(at: app),
-              let short = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let short = version(of: app),
               !short.isEmpty else {
             return "Not installed"
         }
@@ -79,7 +87,7 @@ enum ClaudeLauncher {
         guard !profile.isMain else { return nil }
         let copy = spec(profile, store: store).app
         guard FileManager.default.fileExists(atPath: copy.path) else { return nil }
-        return Bundle(url: copy)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return version(of: copy)
     }
 
     static func isCloneStale(cloneVersion: String?, installedVersion: String) -> Bool {
@@ -238,11 +246,19 @@ enum ClaudeLauncher {
         }
     }
 
+    private static func isUnlocked(_ copy: URL) -> Bool {
+        var info = stat()
+        return lstat(copy.deletingLastPathComponent().path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) == 0
+    }
+
     static func protectCopies(profiles: [Profile], store: ProfileStore, except: Set<UUID> = []) {
         let fm = FileManager.default
         for profile in profiles where !profile.isMain && !profile.archived && !except.contains(profile.id) {
             let copy = spec(profile, store: store).app
-            guard fm.fileExists(atPath: copy.path) else { continue }
+            // Check the flag first, so routine polling never holds a lease that a launcher needs.
+            guard fm.fileExists(atPath: copy.path), isUnlocked(copy),
+                  let lease = try? store.operationLease(profile.id) else { continue }
+            defer { lease.release() }
             try? setCopyImmutable(copy, immutable: true)
         }
     }
@@ -252,7 +268,8 @@ enum ClaudeLauncher {
         protectCopies(profiles: profiles, store: store, except: except)
     }
 
-    private static func prepareCopy(_ target: URL, store: ProfileStore) async throws {
+    /// The caller must hold this profile's operation lease.
+    static func prepareCopy(_ target: URL, from source: URL = app, store: ProfileStore) async throws {
         let fm = FileManager.default
         let parent = target.deletingLastPathComponent()
         // Unlock before createDirectory or setAttributes. UF_IMMUTABLE blocks both.
@@ -260,16 +277,21 @@ enum ClaudeLauncher {
         defer { try? setCopyImmutable(target, immutable: true) }
         try store.privateDirectory(parent)
         try store.rejectSymlink(target, message: "The profile app must not be a symbolic link.")
-        let installedVersion = version
-        if Bundle(url: target)?.bundleIdentifier == bundleIdentifier,
-           let targetVersion = Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-           compareVersions(targetVersion, installedVersion) == .orderedSame {
+        // The lease rules out a live staging copy, so any that remain are from an interrupted refresh.
+        for item in (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
+        where item.lastPathComponent.hasPrefix("staging-") && item.pathExtension == "app" {
+            try? fm.removeItem(at: item)
+        }
+        if isClaude(target),
+           let current = version(of: target),
+           let sourceVersion = version(of: source),
+           compareVersions(current, sourceVersion) == .orderedSame {
             return
         }
         let stage = parent.appendingPathComponent("staging-\(UUID().uuidString).app")
         let previous = parent.appendingPathComponent("Previous Claude.app")
         defer { try? fm.removeItem(at: stage) }
-        try await runLocalTool("/bin/cp", ["-cR", app.path, stage.path])
+        try await runLocalTool("/bin/cp", ["-cR", source.path, stage.path])
         try await runLocalTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", stage.path])
         if fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
         let replacing = fm.fileExists(atPath: target.path)
@@ -318,7 +340,7 @@ enum ClaudeLauncher {
             guard try running(legacy) == nil else {
                 throw ProfileError.message("Quit this profile's older Claude window before opening its updated app copy. Its data is preserved.")
             }
-            try await prepareCopy(spec.app, store: store)
+            try await prepareCopy(spec.app, from: app, store: store)
             if try ProfileArtwork.needsApply(for: profile, store: store) {
                 // setIcon writes Icon\r beside Claude.app. That needs a writable apps/<id> folder.
                 try setCopyImmutable(spec.app, immutable: false)
@@ -367,7 +389,7 @@ enum ClaudeLauncher {
             )
         }
         _ = try store.prepare(id)
-        try await prepareCopy(spec.app, store: store)
+        try await prepareCopy(spec.app, from: app, store: store)
         try setCopyImmutable(spec.app, immutable: false)
         defer { try? setCopyImmutable(spec.app, immutable: true) }
         try ProfileArtwork.apply(to: profile, store: store)
@@ -750,6 +772,63 @@ struct LauncherRefreshReport: Sendable {
 
 enum LauncherBundle {
     private static let uniqueIconSizes = [16, 32, 64, 128, 256, 512, 1024]
+    static let openArgument = "--open-profile"
+
+    /// Exported launchers inherit this key. Launchers from 0.2.x lack it and run their own outdated copy of the open logic.
+    private static func delegates(_ info: [String: Any]) -> Bool { (info["POLRLauncherProtocol"] as? Int ?? 0) >= 1 }
+
+    static func manager(for launcherIdentifier: String, in candidates: [URL]) -> URL? {
+        let identifier = launcherIdentifier.components(separatedBy: ".profile.")[0]
+        return candidates.first {
+            guard let info = bundleInfo($0) else { return false }
+            return info["CFBundleIdentifier"] as? String == identifier && delegates(info)
+        }
+    }
+
+    static func isOutdated(_ launcher: URL, for profile: Profile) -> Bool {
+        guard canReplace(at: launcher), let info = bundleInfo(launcher) else { return false }
+        return info["ProfileID"] as? String == profile.id.uuidString && !delegates(info)
+    }
+
+    static func outdated(for profile: Profile, identifier: String) -> [URL] {
+        NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "\(identifier).profile.\(profile.id.uuidString.lowercased())")
+            .filter { !$0.pathComponents.contains(".Trash") && isOutdated($0, for: profile) }
+    }
+
+    /// Runs the installed manager's code, so a launcher never goes stale when the manager is updated.
+    static func openThroughManager(_ id: UUID) async throws {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let identifier = (info["CFBundleIdentifier"] as? String ?? "").components(separatedBy: ".profile.")[0]
+        let name = AppMetadata.displayName
+        let candidates = [URL(fileURLWithPath: "/Applications/\(name).app"),
+                          FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(name).app")]
+            + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
+        guard let app = manager(for: identifier, in: candidates),
+              let executable = bundleInfo(app)?["CFBundleExecutable"] as? String else {
+            throw ProfileError.message("Install the current \(name) in Applications, then open this launcher again.")
+        }
+        try await runOpener(app.appendingPathComponent("Contents/MacOS/\(executable)"), id)
+    }
+
+    /// The opener prints its error to standard output, since system frameworks also log to standard error.
+    static func runOpener(_ executable: URL, _ id: UUID) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let task = Process()
+            let output = Pipe()
+            task.executableURL = executable
+            task.arguments = [openArgument, id.uuidString]
+            task.standardOutput = output
+            task.standardError = FileHandle.nullDevice
+            task.terminationHandler = { process in
+                if process.terminationStatus == 0 { continuation.resume(); return }
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                continuation.resume(throwing: ProfileError.message(text.isEmpty ? "The profile manager stopped before Claude opened. Try again." : text))
+            }
+            do { try task.run() }
+            catch { task.terminationHandler = nil; continuation.resume(throwing: error) }
+        }
+    }
 
     static func canReplace(at destination: URL, forProfileID profileID: UUID? = nil) -> Bool {
         var info = stat()
