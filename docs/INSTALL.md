@@ -31,6 +31,8 @@ Each release includes a `.sha256` file beside the ZIP. Download both into the sa
 
 Quit the profile manager before replacing its app with a newer release. Existing profiles remain in `~/Library/Application Support/Claude Profiles/`. Your regular Claude account stays in Claude's original storage.
 
+After updating from 0.2.x, open the manager and choose **Update launchers** if it appears. Launchers need POLR Switch to stay installed.
+
 Removing the manager or a generated launcher does not erase account data. Archiving a profile also preserves its files.
 
 ## Preview limits

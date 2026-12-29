@@ -88,7 +88,7 @@ The app's storage directory and bundle identifier retain their original names to
   apps/<UUID>/Claude.app
 ```
 
-Renaming the app to POLR Switch does not move profiles, sign you out, or change archive choices. Main still uses Claude's original storage. Recreate launchers made by older previews using POLR Switch to gain the new cross-process launch coordination. Older wrappers remain compatible with account storage, but their old code cannot participate in the new lifecycle lock.
+Renaming the app to POLR Switch does not move profiles, sign you out, or change archive choices. Main still uses Claude's original storage. Recreate launchers made by older previews using POLR Switch to gain the new cross-process launch coordination. Launchers made by 0.3.0 or later run the installed manager's code, so they need POLR Switch in an Applications folder and stay current when it is updated. Launchers made by 0.2.x carry their own old code and may fail to open a closed profile. The manager detects them and offers **Update launchers**, which replaces them in place.
 
 Archiving, removing a launcher, or removing POLR Switch does not delete account data. No permanent-deletion feature is included.
 

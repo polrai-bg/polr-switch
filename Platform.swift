@@ -7,15 +7,8 @@ enum ClaudeLauncher {
 
     static var version: String { version(of: app) ?? "Not installed" }
 
-    /// Reads Info.plist from disk. Bundle caches it for the life of the process, which hides Claude updates.
-    private static func info(_ app: URL, _ key: String) -> String? {
-        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else { return nil }
-        return plist[key] as? String
-    }
-
-    static func version(of app: URL) -> String? { info(app, "CFBundleShortVersionString") }
-    private static func isClaude(_ app: URL) -> Bool { info(app, "CFBundleIdentifier") == "com.anthropic.claudefordesktop" }
+    static func version(of app: URL) -> String? { bundleInfo(app)?["CFBundleShortVersionString"] as? String }
+    private static func isClaude(_ app: URL) -> Bool { bundleInfo(app)?["CFBundleIdentifier"] as? String == "com.anthropic.claudefordesktop" }
 
     static func spec(_ profile: Profile, store: ProfileStore) -> LaunchSpec {
         let copy = store.root.appendingPathComponent("apps/\(profile.id.uuidString)/Claude.app", isDirectory: true)
@@ -438,6 +431,64 @@ enum ProfileArtwork {
 
 @MainActor
 enum LauncherBundle {
+    static let openArgument = "--open-profile"
+
+    /// Exported launchers inherit this key. Launchers from 0.2.x lack it and run their own outdated copy of the open logic.
+    private static func delegates(_ info: [String: Any]) -> Bool { (info["POLRLauncherProtocol"] as? Int ?? 0) >= 1 }
+
+    static func manager(for launcherIdentifier: String, in candidates: [URL]) -> URL? {
+        let identifier = launcherIdentifier.components(separatedBy: ".profile.")[0]
+        return candidates.first {
+            guard let info = bundleInfo($0) else { return false }
+            return info["CFBundleIdentifier"] as? String == identifier && delegates(info)
+        }
+    }
+
+    static func isOutdated(_ launcher: URL, for profile: Profile) -> Bool {
+        guard canReplace(at: launcher), let info = bundleInfo(launcher) else { return false }
+        return info["ProfileID"] as? String == profile.id.uuidString && !delegates(info)
+    }
+
+    static func outdated(for profile: Profile, identifier: String) -> [URL] {
+        NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "\(identifier).profile.\(profile.id.uuidString.lowercased())")
+            .filter { !$0.pathComponents.contains(".Trash") && isOutdated($0, for: profile) }
+    }
+
+    /// Runs the installed manager's code, so a launcher never goes stale when the manager is updated.
+    static func openThroughManager(_ id: UUID) async throws {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let identifier = (info["CFBundleIdentifier"] as? String ?? "").components(separatedBy: ".profile.")[0]
+        let name = AppMetadata.displayName
+        let candidates = [URL(fileURLWithPath: "/Applications/\(name).app"),
+                          FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(name).app")]
+            + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
+        guard let app = manager(for: identifier, in: candidates),
+              let executable = bundleInfo(app)?["CFBundleExecutable"] as? String else {
+            throw ProfileError.message("Install the current \(name) in Applications, then open this launcher again.")
+        }
+        try await runOpener(app.appendingPathComponent("Contents/MacOS/\(executable)"), id)
+    }
+
+    /// The opener prints its error to standard output, since system frameworks also log to standard error.
+    static func runOpener(_ executable: URL, _ id: UUID) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let task = Process()
+            let output = Pipe()
+            task.executableURL = executable
+            task.arguments = [openArgument, id.uuidString]
+            task.standardOutput = output
+            task.standardError = FileHandle.nullDevice
+            task.terminationHandler = { process in
+                if process.terminationStatus == 0 { continuation.resume(); return }
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                continuation.resume(throwing: ProfileError.message(text.isEmpty ? "The profile manager stopped before Claude opened. Try again." : text))
+            }
+            do { try task.run() }
+            catch { task.terminationHandler = nil; continuation.resume(throwing: error) }
+        }
+    }
+
     static func canReplace(at destination: URL) -> Bool {
         var info = stat()
         if Darwin.lstat(destination.path, &info) != 0 { return errno == ENOENT }

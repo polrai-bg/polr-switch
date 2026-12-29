@@ -11,5 +11,6 @@
 <key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>ATSApplicationFontsPath</key><string>Fonts</string>
+<key>POLRLauncherProtocol</key><integer>1</integer>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

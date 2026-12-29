@@ -1,5 +1,11 @@
 import Foundation
 
+/// Reads Info.plist from disk. Bundle caches it for the life of the process, which hides app updates.
+func bundleInfo(_ app: URL) -> [String: Any]? {
+    guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { return nil }
+    return try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+}
+
 struct AppMetadata {
     private let info: [String: Any]
     let name: String

@@ -221,6 +221,40 @@ struct Tests {
             fatalError("Failed subprocess should be reported")
         } catch { check(error.localizedDescription.contains("exit 1")) }
 
+        // Launchers delegate to the installed manager
+        check(!LauncherBundle.isOutdated(exportedURL, for: updatedProfile))
+        var oldInfo = plist
+        oldInfo["POLRLauncherProtocol"] = nil
+        try await LauncherBundle.export(updatedProfile, to: exportedURL, executableURL: binaryURL, info: oldInfo)
+        check(LauncherBundle.isOutdated(exportedURL, for: updatedProfile))
+        check(!LauncherBundle.isOutdated(exportedURL, for: seeded[1]))
+        check(!LauncherBundle.isOutdated(fixtureApp, for: updatedProfile))
+        func fakeManager(_ name: String, _ info: [String: Any]) throws -> URL {
+            let url = root.appendingPathComponent("\(name).app")
+            try fm.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: url.appendingPathComponent("Contents/Info.plist"))
+            return url
+        }
+        let oldManager = try fakeManager("OldManager", oldInfo)
+        let newManager = try fakeManager("NewManager", plist)
+        let launcherID = launcher["CFBundleIdentifier"] as! String
+        check(LauncherBundle.manager(for: launcherID, in: [fixtureApp, exportedURL, oldManager, newManager]) == newManager)
+        check(LauncherBundle.manager(for: launcherID, in: [oldManager]) == nil)
+        let opener = root.appendingPathComponent("opener")
+        func writeOpener(_ body: String) throws {
+            try Data("#!/bin/sh\n\(body)\n".utf8).write(to: opener)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: opener.path)
+        }
+        try writeOpener("[ \"$1\" = --open-profile ] && [ \"$2\" = \(id.uuidString) ]")
+        try await LauncherBundle.runOpener(opener, id)
+        try writeOpener("echo noise >&2; echo Quit Claude first.; exit 1")
+        do {
+            try await LauncherBundle.runOpener(opener, id)
+            fatalError("Opener failure should be reported")
+        } catch { check(error.localizedDescription == "Quit Claude first.") }
+        print("PASS: launchers delegate to a capable manager, report its errors, and outdated launchers are detected")
+
         // Profile copy refresh, using a signed fixture in place of Claude
         let refreshID = try store.save(name: "Refresh", color: .blue)
         let copy = ClaudeLauncher.spec(try store.profile(refreshID), store: store).app
