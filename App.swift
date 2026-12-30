@@ -958,7 +958,7 @@ struct POLRSwitchApp: App {
                     .disabled(!model.canOpen(profile))
                 }
             }
-            CommandMenu("View") {
+            CommandGroup(after: .sidebar) {
                 Button {
                     profileViewMode = ProfileViewMode.list.rawValue
                 } label: {
@@ -2098,9 +2098,10 @@ struct ProfilesView: View {
             Label(AppCopy.setupGuideTitle, systemImage: "book")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(theme.star)
-                .padding(.horizontal, 20)
-                .frame(height: 50)
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line, lineWidth: 1))
     }
@@ -2156,6 +2157,7 @@ struct ProfilesView: View {
                             Text(profile.isMain ? AppCopy.mainProfileSubtitle : AppCopy.separateProfileSubtitle)
                                 .font(.system(size: 12))
                                 .foregroundStyle(theme.muted)
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 0)
                         HStack(spacing: 6) {

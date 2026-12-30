@@ -253,6 +253,7 @@ private struct ProfileCardView: View {
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .accessibilityLabel("More actions for \(profile.name)")
             }
 

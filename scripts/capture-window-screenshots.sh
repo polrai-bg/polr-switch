@@ -22,6 +22,23 @@ chmod 600 "$STORE/profiles.json"
 
 defaults write -g AppleInterfaceStyle Dark || true
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null 2>&1 || true
+defaults write com.polrai.claudeprofiles setupGuideDismissed -bool false
+defaults write com.polrai.claudeprofiles setupGuideExpanded -bool false
+
+window_id() {
+  swift -e 'import CoreGraphics
+let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+for window in info {
+  let owner = window[kCGWindowOwnerName as String] as? String ?? ""
+  let name = window[kCGWindowName as String] as? String ?? ""
+  let layer = window[kCGWindowLayer as String] as? Int ?? -1
+  if owner == "POLR Switch" && layer == 0, let id = window[kCGWindowNumber as String] as? Int {
+    print(id)
+    break
+  }
+}
+'
+}
 
 capture_view() {
   local mode="$1"
@@ -40,14 +57,20 @@ tell application "System Events"
   tell process "POLRSwitch"
     set frontmost to true
     if (count of windows) > 0 then
-      set position of window 1 to {40, 40}
-      set size of window 1 to {1200, 780}
+      set position of window 1 to {20, 40}
+      set size of window 1 to {980, 700}
     end if
   end tell
 end tell
 APPLESCRIPT
   sleep 1
-  screencapture -x "$dest"
+  local wid
+  wid="$(window_id || true)"
+  if [[ -n "${wid}" ]]; then
+    screencapture -x -l "$wid" "$dest"
+  else
+    screencapture -x "$dest"
+  fi
   killall POLRSwitch >/dev/null 2>&1 || true
 }
 
