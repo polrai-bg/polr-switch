@@ -2009,6 +2009,8 @@ struct ProfilesView: View {
             infoRow(label: "MCP servers", value: "Copy a server list from another profile.") {
                 Button { mcpCopyTarget = profile } label: {
                     Label(AppCopy.copyMCPServers, systemImage: "doc.on.doc")
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 .buttonStyle(NebulaButtonStyle(compact: true))
             }
@@ -2157,7 +2159,7 @@ struct ProfilesView: View {
                             Text(profile.isMain ? AppCopy.mainProfileSubtitle : AppCopy.separateProfileSubtitle)
                                 .font(.system(size: 12))
                                 .foregroundStyle(theme.muted)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
                         HStack(spacing: 6) {

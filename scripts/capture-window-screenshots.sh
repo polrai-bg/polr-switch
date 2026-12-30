@@ -71,6 +71,13 @@ APPLESCRIPT
   else
     screencapture -x "$dest"
   fi
+  if [[ "$mode" == "list" ]]; then
+    osascript -e 'tell application "System Events" to key code 121' >/dev/null 2>&1 || true
+    sleep 0.5
+    if [[ -n "${wid}" ]]; then
+      screencapture -x -l "$wid" "${dest%.png}-setup.png"
+    fi
+  fi
   killall POLRSwitch >/dev/null 2>&1 || true
 }
 
