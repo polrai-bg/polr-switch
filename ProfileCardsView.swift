@@ -12,6 +12,7 @@ enum ProfileViewMode: String {
     }
 }
 
+@MainActor
 func profileCoreState(_ profile: Profile, model: ProfilesModel) -> CoreState {
     if profile.archived { return .archived }
     if model.quitting.contains(profile.id) || model.updating.contains(profile.id) { return .quitting }
