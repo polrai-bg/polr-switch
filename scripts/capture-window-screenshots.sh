@@ -57,8 +57,8 @@ tell application "System Events"
   tell process "POLRSwitch"
     set frontmost to true
     if (count of windows) > 0 then
-      set position of window 1 to {20, 40}
-      set size of window 1 to {980, 700}
+      set position of window 1 to {12, 28}
+      set size of window 1 to {1000, 736}
     end if
   end tell
 end tell
@@ -71,12 +71,18 @@ APPLESCRIPT
   else
     screencapture -x "$dest"
   fi
-  if [[ "$mode" == "list" ]]; then
-    osascript -e 'tell application "System Events" to key code 121' >/dev/null 2>&1 || true
-    sleep 0.5
-    if [[ -n "${wid}" ]]; then
-      screencapture -x -l "$wid" "${dest%.png}-setup.png"
-    fi
+  osascript <<'APPLESCRIPT' || true
+tell application "System Events"
+  tell process "POLRSwitch"
+    set frontmost to true
+    click at {720, 520}
+    key code 121
+  end tell
+end tell
+APPLESCRIPT
+  sleep 0.6
+  if [[ -n "${wid}" ]]; then
+    screencapture -x -l "$wid" "${dest%.png}-scrolled.png"
   fi
   killall POLRSwitch >/dev/null 2>&1 || true
 }
