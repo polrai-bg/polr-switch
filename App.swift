@@ -46,7 +46,7 @@ final class WindowCoordinator {
         if let existing = regularWindows().first(where: { $0.isVisible || $0.isMiniaturized }) {
             if existing.isMiniaturized { existing.deminiaturize(nil) }
             existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         if let openProfilesWindowHandler {
@@ -54,7 +54,7 @@ final class WindowCoordinator {
         } else {
             ProfilesModel.shared.requestToggleWindow = true
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func toggleProfilesWindow() {
@@ -66,7 +66,7 @@ final class WindowCoordinator {
     }
 
     func presentFallbackAlert(for presented: PresentedError, model: ProfilesModel) {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = presented.title
@@ -1073,7 +1073,7 @@ final class ProfilesModel: ObservableObject {
         do {
             let dest = try store.prepare(id)
             try FileManager.default.removeItem(at: dest)
-            try await ClaudeLauncher.copyFolderAPFS(from: sourceURL, to: dest)
+            try await ClaudeLauncher.copyFolderAPFS(from: sourceURL, to: dest, store: store)
             selected = id
             try reload()
             refreshProfileSizes()
@@ -1095,7 +1095,7 @@ final class ProfilesModel: ObservableObject {
             let dest = try store.prepare(id)
             if FileManager.default.fileExists(atPath: sourceData.path) {
                 try FileManager.default.removeItem(at: dest)
-                try await ClaudeLauncher.copyFolderAPFS(from: sourceData, to: dest)
+                try await ClaudeLauncher.copyFolderAPFS(from: sourceData, to: dest, store: store)
             }
             selected = id
             try reload()
@@ -1574,7 +1574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let id = UUID(uuidString: text) else { throw ProfileError.message("This launcher has an invalid profile ID.") }
                     try await LauncherBundle.openThroughManager(id)
                 } catch {
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                     let alert = NSAlert()
                     alert.alertStyle = .warning
                     alert.messageText = "Could not open Claude profile"
@@ -1596,7 +1596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             ProfilesModel.shared.start()
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
     }
 
@@ -2330,7 +2330,7 @@ struct ProfilesView: View {
             guard requested else { return }
             model.requestToggleWindow = false
             openWindow(id: "profiles")
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
         .sheet(isPresented: $editing) {
             ProfileEditor(model: model, profile: editingProfile, onSelectMCPCopy: { saved in
@@ -3182,7 +3182,7 @@ struct ProfilesView: View {
                     .foregroundStyle(theme.muted)
                     .font(Nebula.prose(.caption))
                     .accessibilityHidden(true)
-                TextField(AppCopy.searchProfilesPlaceholder, text: $model.searchText)
+                TextField(AppCopy.searchProfiles, text: $model.searchText)
                     .textFieldStyle(.plain)
                     .font(Nebula.prose(.callout))
                 if !model.searchText.isEmpty {
@@ -3443,7 +3443,7 @@ private struct SettingsView: View {
                 Button(AppCopy.openLoginItemsSettings) { model.openLoginItemsSettings() }
             }
             Toggle(AppCopy.quitProfilesWithApp, isOn: $model.quitProfilesWithApp)
-            Toggle(AppCopy.showActiveInMenuBar, isOn: $model.showActiveProfileInMenuBar)
+            Toggle(AppCopy.showActiveProfileInMenuBar, isOn: $model.showActiveProfileInMenuBar)
             Toggle(AppCopy.notificationRouting, isOn: $model.notificationRoutingEnabled)
             Divider()
             HStack {

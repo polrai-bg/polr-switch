@@ -556,7 +556,7 @@ struct POLRSwitchCLI {
                 do {
                     let dest = try store.prepare(id)
                     try FileManager.default.removeItem(at: dest)
-                    try await ClaudeLauncher.copyFolderAPFS(from: sourceURL, to: dest)
+                    try await ClaudeLauncher.copyFolderAPFS(from: sourceURL, to: dest, store: store)
                     print("Imported \"\(sourceURL.path)\" into profile \"\(name)\" (\(id.uuidString))")
                     exit(0)
                 } catch {
@@ -582,7 +582,7 @@ struct POLRSwitchCLI {
                     let dest = try store.prepare(id)
                     if FileManager.default.fileExists(atPath: sourceData.path) {
                         try FileManager.default.removeItem(at: dest)
-                        try await ClaudeLauncher.copyFolderAPFS(from: sourceData, to: dest)
+                        try await ClaudeLauncher.copyFolderAPFS(from: sourceData, to: dest, store: store)
                     }
                     print("Duplicated \"\(source.name)\" to \"\(name)\" (\(id.uuidString))")
                     exit(0)

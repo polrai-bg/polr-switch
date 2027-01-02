@@ -101,6 +101,12 @@ enum AppCopy {
     static let clearFilters = "Clear Filters"
     static let actionsMenu = "Actions"
     static let moreActions = "More"
+    static let claudeCodeIsolationTitle = "Claude Code Isolation"
+    static let claudeCodeSharedLabel = "Shared (~/.claude)"
+    static let claudeCodeIsolatedLabel = "Isolated per profile"
+    static let notificationRouting = "Notification Routing"
+    static let usageHeading = "Session & Activity"
+    static let usageDisclaimer = "Local session activity only — does not query Anthropic billing or plan quota."
     static let mainProfileSubtitle = "Main Claude"
     static let separateProfileSubtitle = "Separate login"
     static let mainIconLockedNote = "Main keeps your installed Claude.app unchanged. Custom icons apply to separate profiles."
@@ -191,6 +197,8 @@ enum AppCopy {
             showActiveProfileInMenuBar, installCLI, uninstallApp,
             moveProfileUp, moveProfileDown, searchProfiles, runningOnly,
             clearFilters, actionsMenu, moreActions,
+            claudeCodeIsolationTitle, claudeCodeSharedLabel, claudeCodeIsolatedLabel,
+            notificationRouting, usageHeading, usageDisclaimer,
             mainProfileSubtitle, separateProfileSubtitle,
             mainIconLockedNote, launcherNote
         ] + CoreState.allCases.flatMap { [$0.chip, $0.statusLine, $0.accessibilityStatusLabel] }

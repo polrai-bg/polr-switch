@@ -605,7 +605,7 @@ enum ClaudeLauncher {
     }
 
     /// Copies a data folder using APFS copy-on-write cloning with automatic fallback to standard recursive copy.
-    static func copyFolderAPFS(from source: URL, to destination: URL, store: ProfileStore) async throws {
+    static func copyFolderAPFS(from source: URL, to destination: URL, store: ProfileStore = .standard) async throws {
         let fm = FileManager.default
         try store.rejectSymlink(source, message: "The source folder must not be a symbolic link.")
         try store.rejectSymlink(destination, message: "The destination folder must not be a symbolic link.")
@@ -1062,6 +1062,16 @@ enum LauncherBundle {
     }
 
     /// Runs the installed manager's code, so a launcher never goes stale when the manager is updated.
+    static func findManagerApp() -> URL? {
+        guard let identifier = Bundle.main.bundleIdentifier else { return nil }
+        let name = AppMetadata.displayName
+        let candidates = [
+            URL(fileURLWithPath: "/Applications/\(name).app"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(name).app")
+        ]
+        return manager(for: identifier, in: candidates)
+    }
+
     static func openThroughManager(_ id: UUID) async throws {
         let info = Bundle.main.infoDictionary ?? [:]
         let identifier = (info["CFBundleIdentifier"] as? String ?? "").components(separatedBy: ".profile.")[0]
