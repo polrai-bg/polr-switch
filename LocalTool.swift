@@ -1,5 +1,18 @@
 import Foundation
 
+struct LocalToolError: LocalizedError, Equatable, Sendable {
+    let toolName: String
+    let exitCode: Int32
+    let output: String
+
+    var errorDescription: String? {
+        let suffix = output.isEmpty
+            ? "Check the app signature, folder permissions, and available disk space before retrying."
+            : output
+        return "\(toolName) failed (exit \(exitCode)): \(suffix)"
+    }
+}
+
 private final class BoundedPipeBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private let maxBytes: Int
@@ -66,8 +79,8 @@ func runLocalTool(_ path: String, _ arguments: [String]) async throws {
         task.terminationHandler = { process in
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
-            let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            let remainingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let remainingOut = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
+            let remainingErr = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
             stdoutBuffer.append(remainingOut)
             stderrBuffer.append(remainingErr)
             try? stdoutPipe.fileHandleForReading.close()
@@ -80,11 +93,11 @@ func runLocalTool(_ path: String, _ arguments: [String]) async throws {
                 let outText = stdoutBuffer.text()
                 let detail = errText.isEmpty ? outText : errText
                 let toolName = URL(fileURLWithPath: path).lastPathComponent
-                let suffix = detail.isEmpty
-                    ? "Check the app signature, folder permissions, and available disk space before retrying."
-                    : detail
-                continuation.resume(throwing: ProfileError.message(
-                    "\(toolName) failed (exit \(process.terminationStatus)): \(suffix)"))
+                continuation.resume(throwing: LocalToolError(
+                    toolName: toolName,
+                    exitCode: process.terminationStatus,
+                    output: detail
+                ))
             }
         }
 

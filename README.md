@@ -46,8 +46,10 @@ Version **0.3.0** is a ready-to-use Mac download.
 Install via Homebrew Cask:
 
 ```sh
-brew install --cask polrai-bg/tap/polr-switch
+brew install --cask polrai-bg/polr-switch/polr-switch
 ```
+
+This installs **POLR Switch.app** and symlinks the `polr-switch` CLI (`list`, `status`, `open`, `quit`, `add`, `rename`, `archive`, `restore`, `export`, `update`, `mcp`, `usage`, `import`, `duplicate`, `doctor`, `code`, `env`, `completions`). Direct-download users can also install the CLI symlink from the app menu (**Install Command Line Tool…**).
 
 Or download directly from [GitHub Releases](https://github.com/polrai-bg/polr-switch/releases). Under **Assets**, choose the file ending in `macOS-arm64.zip`. Release notes and the checksum are on the same page.
 
@@ -77,6 +79,24 @@ The script uses your selected macOS SDK. If the command-line tools include macOS
 5. Try a small Chat or Cowork task in each account using separate scratch folders before using real work files.
 
 Separate running Claude profiles use their profile color and initial in the Dock. Quit and reopen a profile through POLR Switch after changing its name or color. Main keeps the original Claude icon. Window names can still be identical. Pin the generated launcher, not the running Claude copy. Opening a runtime copy directly omits the profile argument. POLR Switch checks process arguments and refuses a mismatched running copy, but it cannot verify which account you signed into.
+
+## URL automation
+
+POLR Switch registers the `polr-switch://` URL scheme for automation with Raycast, Alfred, Apple Shortcuts, or `open` in Terminal. Both query (`?profile=`) and path (`/<profile>`) forms are supported:
+
+| Action | Query form | Path form |
+| --- | --- | --- |
+| Open or focus a profile | `polr-switch://open?profile=<profile>` | `polr-switch://open/<profile>` |
+| Quit a running profile | `polr-switch://quit?profile=<profile>` | `polr-switch://quit/<profile>` |
+| Show the manager window | `polr-switch://show` | `polr-switch://` |
+
+`<profile>` accepts an exact profile name (case-insensitive), a unique prefix, a 1-based active slot number, or a profile UUID. Percent-encode names that contain spaces (for example, `polr-switch://open/My%20Work` or `polr-switch://open?profile=My%20Work`).
+
+```sh
+open "polr-switch://open/Work"
+open "polr-switch://quit?profile=Work"
+open "polr-switch://show"
+```
 
 ## How it works
 

@@ -15,7 +15,8 @@ enum ProfileViewMode: String {
 @MainActor
 func profileCoreState(_ profile: Profile, model: ProfilesModel) -> CoreState {
     if profile.archived { return .archived }
-    if model.quitting.contains(profile.id) || model.updating.contains(profile.id) { return .quitting }
+    if model.updating.contains(profile.id) { return .updating }
+    if model.quitting.contains(profile.id) || model.relaunching.contains(profile.id) { return .quitting }
     if model.opening.contains(profile.id) { return .opening }
     if model.exporting.contains(profile.id) { return .exporting }
     return model.running.contains(profile.id) ? .online : .offline
@@ -24,7 +25,7 @@ func profileCoreState(_ profile: Profile, model: ProfilesModel) -> CoreState {
 func profileChipTone(for state: CoreState) -> NebulaChipTone {
     switch state {
     case .online: return .online
-    case .opening, .quitting, .exporting: return .inProgress
+    case .opening, .quitting, .updating, .exporting: return .inProgress
     case .offline, .archived: return .offline
     }
 }

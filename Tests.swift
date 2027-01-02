@@ -436,8 +436,24 @@ struct Tests {
         let emptyCounts = whitePixelCounts(in: emptyPNG)
         check(emptyCounts.upper == 0 && emptyCounts.lower == 0)
 
+        func darkPixelCounts(in pngData: Data) -> (upper: Int, lower: Int) {
+            let rep = NSBitmapImageRep(data: pngData)!
+            var upper = 0
+            var lower = 0
+            let midY = rep.pixelsHigh / 2
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.alphaComponent > 0.85 && c.redComponent < 0.25 && c.greenComponent < 0.25 && c.blueComponent < 0.30 {
+                        if y < midY { upper += 1 } else { lower += 1 }
+                    }
+                }
+            }
+            return (upper, lower)
+        }
+
         let wideTextPNG = ProfileArtwork.png(text: "WWWWWW", position: .bottomRight, color: .orange, size: 256)!
-        let wideCounts = whitePixelCounts(in: wideTextPNG)
+        let wideCounts = darkPixelCounts(in: wideTextPNG)
         check(wideCounts.lower > 0 && wideCounts.upper == 0)
 
         let redBG = NSImage(data: solidPNG(width: 256, height: 256, color: .systemRed))!
@@ -708,6 +724,246 @@ struct Tests {
         check(AppUpdater.parseExpectedSHA256(from: "\(sampleHash)  POLR-Switch-0.2.2-macOS-arm64.zip\n") == sampleHash)
         check(AppUpdater.parseExpectedSHA256(from: "not-a-hash") == nil)
 
+        // 12. NebulaPalette WCAG 2.1 AA contrast across all 4 modes + ProfileArtwork badges
+        for isDark in [false, true] {
+            for isHC in [false, true] {
+                let p = NebulaPalette(isDark: isDark, isHighContrast: isHC, reduceTransparency: false)
+                check(p.star.contrastRatio(against: p.void) >= 4.5)
+                check(p.star.contrastRatio(against: p.deck) >= 4.5)
+                check(p.star.contrastRatio(against: p.card) >= 4.5)
+                check(p.muted.contrastRatio(against: p.void) >= 4.5)
+                check(p.muted.contrastRatio(against: p.deck) >= 4.5)
+                check(p.muted.contrastRatio(against: p.card) >= 4.5)
+                check(p.onRose.contrastRatio(against: p.accentFill) >= 4.5)
+                check(p.accentText.contrastRatio(against: p.void) >= 4.5)
+                check(p.accentText.contrastRatio(against: p.deck) >= 4.5)
+                check(p.accentText.contrastRatio(against: p.card) >= 4.5)
+                check(p.mintInk.contrastRatio(against: p.mint) >= 4.5)
+                check(p.warning.contrastRatio(against: p.warningSurface) >= 4.5)
+                check(p.danger.contrastRatio(against: p.dangerSurface) >= 4.5)
+                check(p.info.contrastRatio(against: p.infoSurface) >= 4.5)
+                check(p.line.contrastRatio(against: p.void) >= 3.0)
+                check(p.line.contrastRatio(against: p.deck) >= 3.0)
+                check(p.focusRing.contrastRatio(against: p.deck) >= 3.0)
+                let opaque = NebulaPalette(isDark: isDark, isHighContrast: isHC, reduceTransparency: true)
+                check(opaque.accentFillHover.opacity == 1.0)
+                check(opaque.accentSubtleSurface.opacity == 1.0)
+                check(opaque.dangerSurfaceHover.opacity == 1.0)
+                check(opaque.disabledBorder.opacity == 1.0)
+            }
+        }
+        for color in ProfileColor.allCases {
+            let ref = NebulaPalette.badgeReferenceColors(for: color)
+            check(ref.ink.contrastRatio(against: ref.fill) >= 4.5)
+        }
+
+        // 13. ProfileStore.reorder, setLauncherPathsBatch, customClaudeAppPath, and resolveProfile
+        let reorderRoot = root.appendingPathComponent("reorder-test", isDirectory: true)
+        let reorderStore = ProfileStore(root: reorderRoot)
+        try reorderStore.seed()
+        let alphaID = try reorderStore.save(name: "Alpha Team", color: .blue)
+        let apexID = try reorderStore.save(name: "Apex Labs", color: .green)
+        let betaID = try reorderStore.save(name: "Beta Ops", color: .orange)
+        let initialOrder = try reorderStore.load().map(\.id)
+        let reversedActive = Array(initialOrder.reversed())
+        try reorderStore.reorder(reversedActive)
+        check(try reorderStore.load().map(\.id) == reversedActive)
+        // Slot resolution (1-based)
+        check(try reorderStore.resolveProfile(query: "1").id == reversedActive[0])
+        // Unique prefix resolution
+        check(try reorderStore.resolveProfile(query: "bet").id == betaID)
+        // Ambiguous prefix throws
+        rejects { _ = try reorderStore.resolveProfile(query: "a") }
+        // Archived profile excluded by default, found with includeArchived: true
+        try reorderStore.setArchived(apexID, true)
+        rejects { _ = try reorderStore.resolveProfile(query: "Apex Labs") }
+        check(try reorderStore.resolveProfile(query: "Apex Labs", includeArchived: true).id == apexID)
+        // Batched launcher path updates & custom Claude path
+        try reorderStore.setLauncherPathsBatch([alphaID: ["/Applications/A.app"], betaID: ["/Applications/B.app"]])
+        check(try reorderStore.profile(alphaID).trackedLauncherPaths == ["/Applications/A.app"])
+        check(try reorderStore.profile(betaID).trackedLauncherPaths == ["/Applications/B.app"])
+        try reorderStore.setCustomClaudeAppPath("/Applications/CustomClaude.app")
+        check(reorderStore.customClaudeAppPath() == "/Applications/CustomClaude.app")
+        try reorderStore.setCustomClaudeAppPath(nil)
+        check(reorderStore.customClaudeAppPath() == nil)
+
+        // 14. SwitchURLCommand path & query syntax
+        check(try SwitchURLCommand.parse(URL(string: "polr-switch://open/Work")!) == .open(profile: "Work"))
+        check(try SwitchURLCommand.parse(URL(string: "polr-switch://quit/Work")!) == .quit(profile: "Work"))
+
+        // 15. DiagnosticsRedactor & PrioritizedBannerQueue
+        let redactedDiag = DiagnosticsRedactor.redact("Error at /Users/alice/Library for Work Alpha", homePath: "/Users/alice", profileNames: ["Work Alpha"])
+        check(!redactedDiag.contains("/Users/alice") && !redactedDiag.contains("Work Alpha"))
+        check(redactedDiag.contains("~/Library") && redactedDiag.contains("<profile>"))
+        let bannerItems = [
+            BannerQueueItem(id: "inline", priority: .inlineNotice, dedupeKey: "k1"),
+            BannerQueueItem(id: "startup", priority: .startupError, dedupeKey: "k2"),
+            BannerQueueItem(id: "dup", priority: .appUpdate, dedupeKey: "k1"),
+            BannerQueueItem(id: "stale", priority: .staleProfiles, dedupeKey: "k3")
+        ]
+        let bannerSel = PrioritizedBannerQueue.select(from: bannerItems, maxVisible: 2, expanded: false)
+        check(bannerSel.visible.map(\.id) == ["startup", "stale"])
+        check(bannerSel.hiddenCount == 1)
+
+        // 16. Selective MCP copy, mcpInventory, Desktop Extensions copy & traversal rejection
+        let extSrcID = try reorderStore.save(name: "ExtSrc", color: .blue)
+        let extDstID = try reorderStore.save(name: "ExtDst", color: .purple)
+        let extSrc = try reorderStore.profile(extSrcID)
+        let extDst = try reorderStore.profile(extDstID)
+        _ = try reorderStore.prepare(extSrcID)
+        _ = try reorderStore.prepare(extDstID)
+        let srcCfgURL = reorderStore.mcpConfigURL(for: extSrc)
+        let srcCfgJSON = """
+        {"mcpServers":{"s1":{"command":"npx","env":{"API_KEY":"secret"}},"s2":{"url":"https://example.com"}}}
+        """
+        try Data(srcCfgJSON.utf8).write(to: srcCfgURL)
+        let extDir = reorderStore.dataURL(extSrcID).appendingPathComponent("Claude Extensions/ext.demo", isDirectory: true)
+        try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: extDir.appendingPathComponent("manifest.json"))
+        let extSettingsDir = reorderStore.dataURL(extSrcID).appendingPathComponent("Claude Extensions Settings", isDirectory: true)
+        try fm.createDirectory(at: extSettingsDir, withIntermediateDirectories: true)
+        try Data("{\"enabled\":true}".utf8).write(to: extSettingsDir.appendingPathComponent("ext.demo.json"))
+
+        let inv = reorderStore.mcpInventory(for: extSrc)
+        check(inv.servers.count == 2)
+        check(inv.servers.first(where: { $0.name == "s1" })?.hasCredentials == true)
+        check(inv.servers.first(where: { $0.name == "s2" })?.hasCredentials == false)
+        check(inv.extensions.count == 1 && inv.extensions[0].id == "ext.demo" && inv.extensions[0].hasSettingsFile)
+
+        let selCopy = try reorderStore.copyMCPServers(from: extSrc, to: extDst, mode: .merge, selectedServers: ["s2"])
+        check(selCopy.copiedCount == 1)
+        check(reorderStore.mcpInventory(for: extDst).servers.map(\.name) == ["s2"])
+
+        let extCopied = try reorderStore.copyDesktopExtensions(from: extSrc, to: extDst, extensionIDs: ["ext.demo"])
+        check(extCopied == 1)
+        check(reorderStore.mcpInventory(for: extDst).extensions.map(\.id) == ["ext.demo"])
+        rejects { _ = try reorderStore.copyDesktopExtensions(from: extSrc, to: extDst, extensionIDs: ["../escape"]) }
+
+        // 17. Claude Code isolation & openConfiguration
+        let isoID = try reorderStore.save(name: "IsolatedDev", color: .green, claudeCodeIsolation: .isolated)
+        let isoProfile = try reorderStore.profile(isoID)
+        let isoSpec = ClaudeLauncher.spec(isoProfile, store: reorderStore)
+        check(isoSpec.environment["CLAUDE_CONFIG_DIR"] == reorderStore.claudeConfigURL(isoID).path)
+        let isoOpenCfg = ClaudeLauncher.openConfiguration(for: isoSpec)
+        check(isoOpenCfg.environment["CLAUDE_CONFIG_DIR"] == reorderStore.claudeConfigURL(isoID).path)
+        let isoDir = try reorderStore.prepareClaudeConfig(isoID, seedNonSensitivePreferences: false)
+        check(fm.fileExists(atPath: isoDir.path))
+
+        // 18. LocalUsageTracker JSONL parsing, malformed recovery, incremental offset cache & cost aggregation
+        let usageDir = root.appendingPathComponent("usage-jsonl", isDirectory: true)
+        try fm.createDirectory(at: usageDir, withIntermediateDirectories: true)
+        let jsonlFile = usageDir.appendingPathComponent("session.jsonl")
+        let nowDate = Date()
+        let isoFmt = ISO8601DateFormatter()
+        let tsNow = isoFmt.string(from: nowDate)
+        let line1 = "{\"timestamp\":\"\(tsNow)\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":500,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":200}}}\n"
+        let lineBad = "{corrupt json line\n"
+        try Data((line1 + lineBad).utf8).write(to: jsonlFile)
+        let tracker = LocalUsageTracker()
+        let scan1 = tracker.scan(profiles: [isoProfile], store: reorderStore, days: 7, now: nowDate, overrideDirectories: [isoProfile.id: [usageDir]])
+        check(scan1[isoProfile.id]?.today.totalTokens == 1700)
+        check((scan1[isoProfile.id]?.today.estimatedCostUSD ?? 0) > 0)
+        // Append another record and ensure incremental scan picks it up
+        let line2 = "{\"timestamp\":\"\(tsNow)\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":300,\"output_tokens\":100}}}\n"
+        let fh = try FileHandle(forWritingTo: jsonlFile)
+        try fh.seekToEnd()
+        try fh.write(contentsOf: Data(line2.utf8))
+        try fh.close()
+        let scan2 = tracker.scan(profiles: [isoProfile], store: reorderStore, days: 7, now: nowDate.addingTimeInterval(1), overrideDirectories: [isoProfile.id: [usageDir]])
+        check(scan2[isoProfile.id]?.today.totalTokens == 2100)
+
+        // 19. NotificationRouteTracker & UserNotedLogParser
+        let postLine = "usernoted: com.anthropic.claudefordesktop identifier=notif-123 pid=4242 title=\"Private message\""
+        check(UserNotedLogParser.parseLine(postLine) == .posted(identifier: "notif-123", pid: 4242))
+        let clickLine = "usernoted: com.anthropic.claudefordesktop didActivate identifier=notif-123"
+        check(UserNotedLogParser.parseLine(clickLine) == .clicked(identifier: "notif-123"))
+        var routeTracker = NotificationRouteTracker(maxEntries: 2, ttl: 60)
+        routeTracker.recordPost(identifier: "a", pid: 100, now: nowDate)
+        routeTracker.recordPost(identifier: "b", pid: 200, now: nowDate)
+        routeTracker.recordPost(identifier: "c", pid: 300, now: nowDate)
+        check(routeTracker.count == 2)
+        check(routeTracker.consumeClick(identifier: "a", now: nowDate) == nil)
+        check(routeTracker.consumeClick(identifier: "c", now: nowDate) == 300)
+        check(routeTracker.consumeClick(identifier: "b", now: nowDate.addingTimeInterval(120)) == nil)
+
+        // 20. HealthChecker: profiles.json.bak fallback, Dock pins, worktree reaping repair
+        let healthRoot = root.appendingPathComponent("health-test", isDirectory: true)
+        let healthStore = ProfileStore(root: healthRoot)
+        try healthStore.seed()
+        let hProfID = try healthStore.save(name: "HealthProf", color: .blue)
+        // Verify profiles.json.bak fallback when backups/ is empty
+        let bakData = try Data(contentsOf: healthStore.registryURL)
+        try bakData.write(to: healthStore.backupURL)
+        for b in healthStore.backupFiles() { try? fm.removeItem(at: b) }
+        check(healthStore.hasValidBackup())
+        try Data("broken".utf8).write(to: healthStore.registryURL)
+        _ = try healthStore.restoreLatestBackup()
+        check(try healthStore.load().contains(where: { $0.id == hProfID }))
+
+        // Bad Dock pin detection & repair
+        let mockDockURL = root.appendingPathComponent("mock-dock.plist")
+        let badPinEntry: [String: Any] = [
+            "tile-data": [
+                "file-data": [
+                    "_CFURLString": "file:///Users/test/Library/Application%20Support/Claude%20Profiles/apps/\(hProfID.uuidString)/Claude.app"
+                ]
+            ]
+        ]
+        let goodPinEntry: [String: Any] = [
+            "tile-data": ["file-data": ["_CFURLString": "file:///Applications/Safari.app"]]
+        ]
+        let dockDict: [String: Any] = ["persistent-apps": [badPinEntry, goodPinEntry]]
+        let dockData = try PropertyListSerialization.data(fromPropertyList: dockDict, format: .binary, options: 0)
+        try dockData.write(to: mockDockURL)
+        let healthMainDir = root.appendingPathComponent("health-main", isDirectory: true)
+        try fm.createDirectory(at: healthMainDir, withIntermediateDirectories: true)
+        let hReport1 = HealthChecker.run(store: healthStore, mainConfigRoot: healthMainDir, dockPlistURL: mockDockURL)
+        check(hReport1.checks.first(where: { $0.id == .dockPins })?.severity == .warning)
+        check(hReport1.checks.first(where: { $0.id == .worktreeReaping })?.severity == .warning)
+        _ = try await HealthChecker.repair(checkID: .dockPins, store: healthStore, mainConfigRoot: healthMainDir, dockPlistURL: mockDockURL, restartDock: false)
+        _ = try await HealthChecker.repair(checkID: .worktreeReaping, store: healthStore, mainConfigRoot: healthMainDir, dockPlistURL: mockDockURL, restartDock: false)
+        let hReport2 = HealthChecker.run(store: healthStore, mainConfigRoot: healthMainDir, dockPlistURL: mockDockURL)
+        check(hReport2.checks.first(where: { $0.id == .dockPins })?.severity == .ok)
+        check(hReport2.checks.first(where: { $0.id == .worktreeReaping })?.severity == .ok)
+
+        // 21. profileStorageBytes, removeProfile, discoverImportableFolders, ErrorMapper, AppCopy helpers
+        check(reorderStore.profileStorageBytes(extSrcID) > 0)
+        let importScanDir = root.appendingPathComponent("import-scan", isDirectory: true)
+        try fm.createDirectory(at: importScanDir.appendingPathComponent("Claude-ClientX", isDirectory: true), withIntermediateDirectories: true)
+        let discovered = reorderStore.discoverImportableFolders(in: importScanDir)
+        check(discovered.count == 1 && discovered[0].suggestedName == "ClientX")
+        let trackedBeforeRemove = try reorderStore.removeProfile(betaID)
+        check(trackedBeforeRemove == ["/Applications/B.app"])
+        check(try !reorderStore.load().contains(where: { $0.id == betaID }))
+
+        let toolMapped = ErrorMapper.map(LocalToolError(toolName: "codesign", exitCode: 1, output: "bad sig"), title: "Failed")
+        check(toolMapped.summary.contains("code signature"))
+        check(toolMapped.technicalDetails?.contains("codesign") == true)
+        check(AppCopy.menuBarActiveProfileLabel("Very Long Client Workspace Name", maxLength: 16).count == 16)
+        check(CoreState.updating.chip == "Updating" && CoreState.updating.isInProgress)
+
+        // 22. ProcessSnapshotMatcher empty-process fast path & frontmostPID
+        let emptySnap = ProcessSnapshotMatcher.match(
+            profiles: synthProfiles,
+            specForProfile: { ClaudeLauncher.spec($0, store: store) },
+            processes: [],
+            resolvePath: { fatalError("Should not resolve paths when process list is empty: \($0)") },
+            readArguments: { _ in fatalError("Should not read arguments when process list is empty") },
+            isLiveProcess: { _ in true }
+        )
+        check(emptySnap.running.isEmpty && emptySnap.activeProfileID == nil)
+        let activeSnap = ProcessSnapshotMatcher.match(
+            profiles: [synthProfiles[0]],
+            specForProfile: { ClaudeLauncher.spec($0, store: store) },
+            processes: [synthProcesses[0]],
+            frontmostPID: synthProcesses[0].pid,
+            resolvePath: { $0 },
+            readArguments: { _ in [synthProcesses[0].executablePath] },
+            isLiveProcess: { _ in true }
+        )
+        check(activeSnap.activeProfileID == synthProfiles[0].id)
+
+        print("PASS: NebulaPalette WCAG AA, reorder, resolveProfile, selective MCP/extensions, Claude Code isolation, usage tracker, notification router, HealthChecker, ErrorMapper")
         print("PASS: AppCopy, launcher sync, rotating backups, MCP copy, URL/relay routing, O(N+M) snapshot, direct NSImage cache, icon stamps, and updater checks")
         print("PASS: custom icon text, 9-position placement, background images, normalization, symlink rejection, and launcher export")
         print("PASS: cross-process lifecycle exclusion, archive/open coordination, metadata inheritance, and async tool errors")

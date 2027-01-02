@@ -4,9 +4,13 @@ import ServiceManagement
 import Carbon
 import CryptoKit
 
+// MARK: - Refresh Snapshot
+
 struct RefreshSnapshot: Sendable {
     let running: Set<UUID>
     let drifted: Set<UUID>
+    let profileByPID: [pid_t: UUID]
+    let activeProfileID: UUID?
     let statusError: String?
     let cloneVersions: [UUID: String]
     let staleProfiles: Set<UUID>
@@ -14,28 +18,102 @@ struct RefreshSnapshot: Sendable {
     let claudeInstalled: Bool
 }
 
+// MARK: - ClaudeLauncher
+
 enum ClaudeLauncher {
     static let bundleIdentifier = "com.anthropic.claudefordesktop"
     static let defaultApp = URL(fileURLWithPath: "/Applications/Claude.app", isDirectory: true)
     private static let customAppPathKey = "CustomClaudeAppPath"
+    private static let overrideLock = NSLock()
+    private static var _overrideAppURL: URL?
+
+    /// Process-local override (set by CLI `--claude-app` or `POLR_CLAUDE_APP`).
+    static var overrideAppURL: URL? {
+        get {
+            overrideLock.lock()
+            defer { overrideLock.unlock() }
+            return _overrideAppURL
+        }
+        set {
+            overrideLock.lock()
+            _overrideAppURL = newValue?.standardizedFileURL
+            overrideLock.unlock()
+        }
+    }
+
+    static func customAppPath(store: ProfileStore = .standard) -> String? {
+        if let stored = store.customClaudeAppPath() {
+            return stored
+        }
+        if let legacy = UserDefaults.standard.string(forKey: customAppPathKey), !legacy.isEmpty {
+            try? store.setCustomClaudeAppPath(legacy)
+            return legacy
+        }
+        return nil
+    }
 
     static var customAppPath: String? {
-        UserDefaults.standard.string(forKey: customAppPathKey)
+        customAppPath(store: .standard)
+    }
+
+    /// Resolves Claude.app: CLI/env override -> locked store setting -> /Applications -> ~/Applications -> Launch Services (excluding managed clones).
+    static func resolvedAppURL(store: ProfileStore = .standard) -> URL {
+        if let override = overrideAppURL {
+            return override
+        }
+        if let envPath = ProcessInfo.processInfo.environment["POLR_CLAUDE_APP"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            return URL(fileURLWithPath: envPath, isDirectory: true).standardizedFileURL
+        }
+        if let custom = customAppPath(store: store), !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true).standardizedFileURL
+        }
+        if isValidClaudeApp(at: defaultApp) {
+            return defaultApp
+        }
+        let userApps = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/Claude.app", isDirectory: true)
+        if isValidClaudeApp(at: userApps) {
+            return userApps
+        }
+        let managedPrefix = store.root.appendingPathComponent("apps", isDirectory: true).standardizedFileURL.path
+        for candidate in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: bundleIdentifier) {
+            let std = candidate.standardizedFileURL
+            if std.path.hasPrefix(managedPrefix) || std.pathComponents.contains(".Trash") {
+                continue
+            }
+            if isValidClaudeApp(at: std) {
+                return std
+            }
+        }
+        return defaultApp
     }
 
     static var app: URL {
-        if let custom = customAppPath, !custom.isEmpty {
-            return URL(fileURLWithPath: custom, isDirectory: true)
-        }
-        return defaultApp
+        resolvedAppURL(store: .standard)
     }
 
     static func version(of app: URL) -> String? {
         bundleInfo(app)?["CFBundleShortVersionString"] as? String
     }
 
-    private static func isClaude(_ app: URL) -> Bool {
-        bundleInfo(app)?["CFBundleIdentifier"] as? String == bundleIdentifier
+    private static func inspectApp(_ url: URL) -> (valid: Bool, version: String?) {
+        let standardized = url.standardizedFileURL
+        var info = stat()
+        guard Darwin.lstat(standardized.path, &info) == 0,
+              (info.st_mode & S_IFMT) != S_IFLNK else {
+            return (false, nil)
+        }
+        let executable = standardized.appendingPathComponent("Contents/MacOS/Claude")
+        var execInfo = stat()
+        guard Darwin.lstat(executable.path, &execInfo) == 0,
+              (execInfo.st_mode & S_IFMT) != S_IFLNK,
+              FileManager.default.isExecutableFile(atPath: executable.path),
+              let plist = bundleInfo(standardized),
+              plist["CFBundleIdentifier"] as? String == bundleIdentifier else {
+            return (false, nil)
+        }
+        return (true, plist["CFBundleShortVersionString"] as? String)
     }
 
     static func validateClaudeApp(at url: URL) throws {
@@ -47,27 +125,26 @@ enum ClaudeLauncher {
         guard (info.st_mode & S_IFMT) != S_IFLNK else {
             throw ProfileError.message("Claude.app must not be a symbolic link. Select the actual application bundle.")
         }
-        let executable = standardized.appendingPathComponent("Contents/MacOS/Claude")
-        var execInfo = stat()
-        guard Darwin.lstat(executable.path, &execInfo) == 0,
-              (execInfo.st_mode & S_IFMT) != S_IFLNK,
-              isClaude(standardized),
-              FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw ProfileError.message("Selected app is not a valid Claude Desktop bundle.")
+        let inspected = inspectApp(standardized)
+        guard inspected.valid else {
+            throw ProfileError.message("Selected app at \(standardized.path) is not a valid Claude Desktop bundle.")
         }
     }
 
     static func isValidClaudeApp(at url: URL) -> Bool {
-        (try? validateClaudeApp(at: url)) != nil
+        inspectApp(url).valid
     }
 
-    static func setCustomAppURL(_ url: URL?) throws {
+    static func setCustomAppURL(_ url: URL?, store: ProfileStore = .standard) throws {
         guard let url else {
+            try store.setCustomClaudeAppPath(nil)
             UserDefaults.standard.removeObject(forKey: customAppPathKey)
             return
         }
         try validateClaudeApp(at: url)
-        UserDefaults.standard.set(url.standardizedFileURL.path, forKey: customAppPathKey)
+        let path = url.standardizedFileURL.path
+        try store.setCustomClaudeAppPath(path)
+        UserDefaults.standard.set(path, forKey: customAppPathKey)
     }
 
     static var isInstalled: Bool {
@@ -75,9 +152,8 @@ enum ClaudeLauncher {
     }
 
     static var version: String {
-        guard isValidClaudeApp(at: app),
-              let short = version(of: app),
-              !short.isEmpty else {
+        let inspected = inspectApp(app)
+        guard inspected.valid, let short = inspected.version, !short.isEmpty else {
             return "Not installed"
         }
         return short
@@ -100,7 +176,28 @@ enum ClaudeLauncher {
 
     static func spec(_ profile: Profile, store: ProfileStore) -> LaunchSpec {
         let copy = store.root.appendingPathComponent("apps/\(profile.id.uuidString)/Claude.app", isDirectory: true)
-        return LaunchSpec(app: profile.isMain ? app : copy, data: profile.isMain ? nil : store.dataURL(profile.id))
+        let appURL = profile.isMain ? resolvedAppURL(store: store) : copy
+        let data = profile.isMain ? nil : store.dataURL(profile.id)
+        var env: [String: String] = [:]
+        if !profile.isMain && profile.resolvedClaudeCodeIsolation == .isolated {
+            env["CLAUDE_CONFIG_DIR"] = store.claudeConfigURL(profile.id).path
+        }
+        return LaunchSpec(app: appURL, data: data, environment: env)
+    }
+
+    static func openConfiguration(for spec: LaunchSpec) -> NSWorkspace.OpenConfiguration {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = false
+        config.allowsRunningApplicationSubstitution = false
+        config.arguments = spec.arguments
+        if !spec.environment.isEmpty {
+            var merged = config.environment
+            for (k, v) in spec.environment {
+                merged[k] = v
+            }
+            config.environment = merged
+        }
+        return config
     }
 
     private static func isLivePID(_ pid: pid_t) -> Bool {
@@ -113,7 +210,7 @@ enum ClaudeLauncher {
         return isLivePID(app.processIdentifier)
     }
 
-    private static func runningClaudeApplications() -> [NSRunningApplication] {
+    static func runningClaudeApplications() -> [NSRunningApplication] {
         NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
     }
 
@@ -136,9 +233,18 @@ enum ClaudeLauncher {
         }
     }
 
-    static func snapshot(profiles: [Profile], store: ProfileStore) -> RefreshSnapshot {
-        let claudeInstalled = isInstalled
-        let installedVersion = version
+    static func snapshot(
+        profiles: [Profile],
+        store: ProfileStore,
+        frontmostPID: pid_t? = nil
+    ) -> RefreshSnapshot {
+        let mainAppURL = resolvedAppURL(store: store)
+        let inspected = inspectApp(mainAppURL)
+        let claudeInstalled = inspected.valid
+        let installedVersion = (inspected.valid && (inspected.version?.isEmpty == false))
+            ? inspected.version!
+            : "Not installed"
+
         let observations: [ProcessObservation] = runningClaudeApplications().compactMap { app in
             guard isLiveProcess(app), let path = app.executableURL?.path else { return nil }
             return ProcessObservation(pid: app.processIdentifier, executablePath: path)
@@ -147,6 +253,7 @@ enum ClaudeLauncher {
             profiles: profiles,
             specForProfile: { spec($0, store: store) },
             processes: observations,
+            frontmostPID: frontmostPID,
             readArguments: { try ProcessArguments.read($0) },
             isLiveProcess: { isLivePID($0) }
         )
@@ -166,6 +273,8 @@ enum ClaudeLauncher {
         return RefreshSnapshot(
             running: matched.running,
             drifted: matched.drifted,
+            profileByPID: matched.profileByPID,
+            activeProfileID: matched.activeProfileID,
             statusError: matched.statusError,
             cloneVersions: cloneVersions,
             staleProfiles: staleProfiles,
@@ -246,9 +355,9 @@ enum ClaudeLauncher {
         }
     }
 
-    private static func isUnlocked(_ copy: URL) -> Bool {
+    static func isCopyLocked(_ copy: URL) -> Bool {
         var info = stat()
-        return lstat(copy.deletingLastPathComponent().path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) == 0
+        return lstat(copy.deletingLastPathComponent().path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) != 0
     }
 
     static func protectCopies(profiles: [Profile], store: ProfileStore, except: Set<UUID> = []) {
@@ -256,7 +365,7 @@ enum ClaudeLauncher {
         for profile in profiles where !profile.isMain && !profile.archived && !except.contains(profile.id) {
             let copy = spec(profile, store: store).app
             // Check the flag first, so routine polling never holds a lease that a launcher needs.
-            guard fm.fileExists(atPath: copy.path), isUnlocked(copy),
+            guard fm.fileExists(atPath: copy.path), !isCopyLocked(copy),
                   let lease = try? store.operationLease(profile.id) else { continue }
             defer { lease.release() }
             try? setCopyImmutable(copy, immutable: true)
@@ -266,6 +375,41 @@ enum ClaudeLauncher {
     static func protectCopies(_ store: ProfileStore, except: Set<UUID> = []) {
         guard let profiles = try? store.load() else { return }
         protectCopies(profiles: profiles, store: store, except: except)
+    }
+
+    /// Offloads `ProfileArtwork.needsApply` check, unlock, Finder icon apply, and relock to a background task.
+    /// Caller must hold `store.operationLease(profile.id)`.
+    static func applyArtworkUnlocked(for profile: Profile, store: ProfileStore) async throws {
+        guard !profile.isMain else { return }
+        let appURL = spec(profile, store: store).app
+        try await Task.detached(priority: .userInitiated) {
+            guard try ProfileArtwork.needsApply(for: profile, store: store) else { return }
+            try setCopyImmutable(appURL, immutable: false)
+            defer { try? setCopyImmutable(appURL, immutable: true) }
+            try ProfileArtwork.apply(to: profile, store: store)
+        }.value
+    }
+
+    /// Opens the profile application bundle via Launch Services and verifies its launch arguments.
+    @MainActor
+    static func openAndVerify(
+        _ spec: LaunchSpec,
+        existing: NSRunningApplication? = nil,
+        mismatchMessage: String
+    ) async throws -> pid_t {
+        let config = openConfiguration(for: spec)
+        let opened = try await NSWorkspace.shared.openApplication(at: spec.app, configuration: config)
+        if let existing, opened.processIdentifier != existing.processIdentifier {
+            throw ProfileError.message("macOS selected a different Claude process. Close that extra window and reopen the intended profile from this manager.")
+        }
+        for _ in 0..<20 {
+            if !isLiveProcess(opened) { break }
+            if let args = try? ProcessArguments.read(opened.processIdentifier), spec.matches(args) {
+                return opened.processIdentifier
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw ProfileError.message(mismatchMessage)
     }
 
     /// The caller must hold this profile's operation lease.
@@ -282,9 +426,11 @@ enum ClaudeLauncher {
         where item.lastPathComponent.hasPrefix("staging-") && item.pathExtension == "app" {
             try? fm.removeItem(at: item)
         }
-        if isClaude(target),
-           let current = version(of: target),
-           let sourceVersion = version(of: source),
+        let targetInfo = inspectApp(target)
+        let sourceInfo = inspectApp(source)
+        if targetInfo.valid,
+           let current = targetInfo.version,
+           let sourceVersion = sourceInfo.version,
            compareVersions(current, sourceVersion) == .orderedSame {
             return
         }
@@ -309,10 +455,16 @@ enum ClaudeLauncher {
         let lease = try store.operationLease(id)
         defer { lease.release() }
         let profile = try store.profile(id)
-        guard isValidClaudeApp(at: app) else {
-            throw ProfileError.message("Install Claude Desktop in Applications before opening a profile.")
+        let mainApp = resolvedAppURL(store: store)
+        guard isValidClaudeApp(at: mainApp) else {
+            throw ProfileError.message("Claude Desktop was not found at \(mainApp.path). Install or locate Claude.app before opening a profile.")
         }
-        if !profile.isMain { _ = try store.prepare(id) }
+        if !profile.isMain {
+            _ = try store.prepare(id)
+            if profile.resolvedClaudeCodeIsolation == .isolated {
+                _ = try store.prepareClaudeConfig(id)
+            }
+        }
         let spec = spec(profile, store: store)
         var existing: NSRunningApplication?
         var drifted: [NSRunningApplication] = []
@@ -336,50 +488,40 @@ enum ClaudeLauncher {
             existing = nil
         }
         if !profile.isMain && existing == nil {
-            let legacy = LaunchSpec(app: app, data: store.dataURL(id))
+            let legacy = LaunchSpec(app: mainApp, data: store.dataURL(id))
             guard try running(legacy) == nil else {
                 throw ProfileError.message("Quit this profile's older Claude window before opening its updated app copy. Its data is preserved.")
             }
-            try await prepareCopy(spec.app, from: app, store: store)
-            if try ProfileArtwork.needsApply(for: profile, store: store) {
-                // setIcon writes Icon\r beside Claude.app. That needs a writable apps/<id> folder.
-                try setCopyImmutable(spec.app, immutable: false)
-                defer { try? setCopyImmutable(spec.app, immutable: true) }
-                try ProfileArtwork.apply(to: profile, store: store)
-            }
+            try await prepareCopy(spec.app, from: mainApp, store: store)
+            try await applyArtworkUnlocked(for: profile, store: store)
         }
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = false
-        config.allowsRunningApplicationSubstitution = false
-        config.arguments = spec.arguments
-        let opened = try await NSWorkspace.shared.openApplication(at: spec.app, configuration: config)
-        if let existing, opened.processIdentifier != existing.processIdentifier {
-            throw ProfileError.message("macOS selected a different Claude process. Close that extra window and reopen the intended profile from this manager.")
-        }
-        // shortcut: verify launch identity, not account identity; account checks remain part of setup.
-        for _ in 0..<20 {
-            if !isLiveProcess(opened) { break }
-            if let args = try? ProcessArguments.read(opened.processIdentifier), spec.matches(args) {
-                return opened.processIdentifier
-            }
-            try await Task.sleep(for: .milliseconds(150))
-        }
-        throw ProfileError.message("This Claude window did not use the intended profile. Quit that window and reopen it using the manager or its named launcher.")
+        return try await openAndVerify(
+            spec,
+            existing: existing,
+            mismatchMessage: "This Claude window did not use the intended profile. Quit that window and reopen it using the manager or its named launcher."
+        )
+    }
+
+    /// Updates a non-Main profile's clone copy on disk (terminating matching and drifted instances first) without opening it.
+    @MainActor
+    static func updateCopy(_ id: UUID, store: ProfileStore) async throws {
+        let lease = try store.operationLease(id)
+        defer { lease.release() }
+        try await updateCopyHoldingLease(id, store: store)
     }
 
     @MainActor
-    static func relaunchAndUpdate(_ id: UUID, store: ProfileStore) async throws -> pid_t {
-        let lease = try store.operationLease(id)
-        defer { lease.release() }
+    private static func updateCopyHoldingLease(_ id: UUID, store: ProfileStore) async throws {
         let profile = try store.profile(id)
         guard !profile.isMain else {
             throw ProfileError.message("Main uses the installed Claude app directly and does not need a clone update.")
         }
-        guard isValidClaudeApp(at: app) else {
-            throw ProfileError.message("Install Claude Desktop in Applications before updating a profile.")
+        let mainApp = resolvedAppURL(store: store)
+        guard isValidClaudeApp(at: mainApp) else {
+            throw ProfileError.message("Claude Desktop was not found at \(mainApp.path). Install or locate Claude.app before updating a profile.")
         }
         let spec = spec(profile, store: store)
-        let runningApps = try instances(spec)
+        let runningApps = try instances(spec) + driftedInstances(spec)
         if !runningApps.isEmpty {
             try await terminateProcesses(
                 runningApps,
@@ -389,24 +531,26 @@ enum ClaudeLauncher {
             )
         }
         _ = try store.prepare(id)
-        try await prepareCopy(spec.app, from: app, store: store)
-        try setCopyImmutable(spec.app, immutable: false)
-        defer { try? setCopyImmutable(spec.app, immutable: true) }
-        try ProfileArtwork.apply(to: profile, store: store)
-
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = false
-        config.allowsRunningApplicationSubstitution = false
-        config.arguments = spec.arguments
-        let opened = try await NSWorkspace.shared.openApplication(at: spec.app, configuration: config)
-        for _ in 0..<20 {
-            if !isLiveProcess(opened) { break }
-            if let args = try? ProcessArguments.read(opened.processIdentifier), spec.matches(args) {
-                return opened.processIdentifier
-            }
-            try await Task.sleep(for: .milliseconds(150))
+        if profile.resolvedClaudeCodeIsolation == .isolated {
+            _ = try store.prepareClaudeConfig(id)
         }
-        throw ProfileError.message("Updated \(profile.name) did not report the expected profile arguments. Reopen it from the manager.")
+        try await prepareCopy(spec.app, from: mainApp, store: store)
+        try await applyArtworkUnlocked(for: profile, store: store)
+    }
+
+    @MainActor
+    @discardableResult
+    static func relaunchAndUpdate(_ id: UUID, store: ProfileStore, reopen: Bool = true) async throws -> pid_t? {
+        let lease = try store.operationLease(id)
+        defer { lease.release() }
+        try await updateCopyHoldingLease(id, store: store)
+        guard reopen else { return nil }
+        let profile = try store.profile(id)
+        let spec = spec(profile, store: store)
+        return try await openAndVerify(
+            spec,
+            mismatchMessage: "Updated \(profile.name) did not report the expected profile arguments. Reopen it from the manager."
+        )
     }
 
     @MainActor
@@ -417,14 +561,78 @@ enum ClaudeLauncher {
             throw ProfileError.message("Profile not found.")
         }
         if archived {
-            let legacy = LaunchSpec(app: app, data: profile.isMain ? nil : store.dataURL(id))
+            let legacy = LaunchSpec(app: resolvedAppURL(store: store), data: profile.isMain ? nil : store.dataURL(id))
             guard try running(spec(profile, store: store)) == nil, try running(legacy) == nil else {
                 throw ProfileError.message("Quit this profile's Claude window before archiving it. Its data and saved login will be kept.")
             }
         }
         try store.setArchived(id, archived)
     }
+
+    /// Moves a stopped non-Main profile's data, clone, icon, and tracked launchers to macOS Trash after unlocking `UF_IMMUTABLE`.
+    @MainActor
+    static func moveProfileToTrash(_ id: UUID, store: ProfileStore) async throws {
+        let lease = try store.operationLease(id)
+        defer { lease.release() }
+        guard let profile = try store.load().first(where: { $0.id == id }) else {
+            throw ProfileError.message("Profile not found.")
+        }
+        guard !profile.isMain else {
+            throw ProfileError.message("The main profile represents your regular Claude app and cannot be moved to Trash.")
+        }
+        let currentSpec = spec(profile, store: store)
+        let legacy = LaunchSpec(app: resolvedAppURL(store: store), data: store.dataURL(id))
+        guard try running(currentSpec) == nil, try running(legacy) == nil else {
+            throw ProfileError.message("Quit \(profile.name) before moving it to Trash.")
+        }
+
+        try? setCopyImmutable(currentSpec.app, immutable: false)
+        let trackedLaunchers = try store.removeProfile(id)
+
+        let fm = FileManager.default
+        let itemsToTrash: [URL] = [
+            store.appCopyFolderURL(id),
+            store.profileFolderURL(id),
+            store.iconImageURL(id)
+        ] + trackedLaunchers.map { URL(fileURLWithPath: $0) }
+
+        for item in itemsToTrash {
+            var st = stat()
+            guard Darwin.lstat(item.path, &st) == 0 else { continue }
+            guard (st.st_mode & S_IFMT) != S_IFLNK else { continue }
+            try fm.trashItem(at: item, resultingItemURL: nil)
+        }
+    }
+
+    /// Copies a data folder using APFS copy-on-write cloning with automatic fallback to standard recursive copy.
+    static func copyFolderAPFS(from source: URL, to destination: URL, store: ProfileStore = .standard) async throws {
+        let fm = FileManager.default
+        try store.rejectSymlink(source, message: "The source folder must not be a symbolic link.")
+        try store.rejectSymlink(destination, message: "The destination folder must not be a symbolic link.")
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: source.path, isDirectory: &isDir), isDir.boolValue else {
+            throw ProfileError.message("Source folder was not found at \(source.path).")
+        }
+        let parent = destination.deletingLastPathComponent()
+        try store.privateDirectory(parent)
+        let stage = parent.appendingPathComponent(".import-staging-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: stage) }
+        do {
+            try await runLocalTool("/bin/cp", ["-cR", source.path, stage.path])
+        } catch {
+            try? fm.removeItem(at: stage)
+            try await runLocalTool("/bin/cp", ["-R", source.path, stage.path])
+        }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stage.path)
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: stage)
+        } else {
+            try fm.moveItem(at: stage, to: destination)
+        }
+    }
 }
+
+// MARK: - ProfileArtwork (Off-Main-Actor Safe & WCAG AA Ink)
 
 enum ProfileArtwork {
     struct IconStamp: Codable, Equatable, Sendable {
@@ -442,7 +650,6 @@ enum ProfileArtwork {
         }
     }
 
-    @MainActor
     private static let backgroundCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 64
@@ -450,7 +657,6 @@ enum ProfileArtwork {
         return cache
     }()
 
-    @MainActor
     private static let badgeCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 256
@@ -458,7 +664,6 @@ enum ProfileArtwork {
         return cache
     }()
 
-    @MainActor
     static func clearCaches() {
         backgroundCache.removeAllObjects()
         badgeCache.removeAllObjects()
@@ -487,7 +692,6 @@ enum ProfileArtwork {
         return stored != IconStamp(profile: profile)
     }
 
-    @MainActor
     static func apply(to profile: Profile, store: ProfileStore) throws {
         guard !profile.isMain else { return }
         let app = ClaudeLauncher.spec(profile, store: store).app
@@ -515,13 +719,28 @@ enum ProfileArtwork {
         }
     }
 
+    private static func nsColor(from hex: RGBHex) -> NSColor {
+        NSColor(srgbRed: hex.red, green: hex.green, blue: hex.blue, alpha: hex.opacity)
+    }
+
     static func color(_ color: ProfileColor) -> NSColor {
-        switch color {
-        case .orange: return .systemOrange
-        case .green: return .systemGreen
-        case .purple: return .systemPurple
-        case .blue: return .systemBlue
+        nsColor(from: NebulaPalette.badgeFillHex(for: color))
+    }
+
+    static func inkColor(_ color: ProfileColor) -> NSColor {
+        nsColor(from: NebulaPalette.badgeInkHex(for: color))
+    }
+
+    /// Renders a non-template colored circle dot for the macOS menu bar label.
+    static func menuBarDotImage(for color: ProfileColor, diameter: CGFloat = 10) -> NSImage {
+        let size = NSSize(width: diameter, height: diameter)
+        let img = NSImage(size: size, flipped: false) { rect in
+            Self.color(color).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
         }
+        img.isTemplate = false
+        return img
     }
 
     private static func renderBitmap(size: Int, draw: (CGFloat) -> Void) -> NSBitmapImageRep? {
@@ -549,10 +768,6 @@ enum ProfileArtwork {
         return bitmap
     }
 
-    private static func renderPNG(size: Int, draw: (CGFloat) -> Void) -> Data? {
-        renderBitmap(size: size, draw: draw)?.representation(using: .png, properties: [:])
-    }
-
     private static func drawAspectFill(_ source: NSImage, in rect: NSRect) {
         guard source.size.width > 0, source.size.height > 0 else { return }
         let imgScale = max(rect.width / source.size.width, rect.height / source.size.height)
@@ -562,7 +777,8 @@ enum ProfileArtwork {
         source.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
     }
 
-    static func normalizedBackgroundPNG(from url: URL) throws -> Data {
+    /// Renders a single square bitmap, encodes PNG data, and wraps the same bitmap in an NSImage without redundant decoding.
+    static func normalizedBackground(from url: URL) throws -> (pngData: Data, image: NSImage) {
         guard let source = NSImage(contentsOf: url),
               source.size.width > 0, source.size.height > 0 else {
             throw ProfileError.message("Could not read that image file. Choose a PNG, JPEG, or HEIC image.")
@@ -571,12 +787,19 @@ enum ProfileArtwork {
         let srcW = (maxRep?.pixelsWide ?? 0) > 0 ? CGFloat(maxRep!.pixelsWide) : source.size.width
         let srcH = (maxRep?.pixelsHigh ?? 0) > 0 ? CGFloat(maxRep!.pixelsHigh) : source.size.height
         let side = min(1024, max(1, Int(min(srcW, srcH).rounded())))
-        guard let pngData = renderPNG(size: side, draw: { s in
+        guard let bitmap = renderBitmap(size: side, draw: { s in
             drawAspectFill(source, in: NSRect(x: 0, y: 0, width: s, height: s))
-        }) else {
+        }),
+        let pngData = bitmap.representation(using: .png, properties: [:]) else {
             throw ProfileError.message("Could not read that image file. Choose a PNG, JPEG, or HEIC image.")
         }
-        return pngData
+        let img = NSImage(size: NSSize(width: side, height: side))
+        img.addRepresentation(bitmap)
+        return (pngData, img)
+    }
+
+    static func normalizedBackgroundPNG(from url: URL) throws -> Data {
+        try normalizedBackground(from: url).pngData
     }
 
     static func loadBackgroundImage(for profile: Profile, store: ProfileStore) -> NSImage? {
@@ -586,10 +809,26 @@ enum ProfileArtwork {
         return NSImage(data: data)
     }
 
-    @MainActor
-    static func cachedBackgroundImage(for profile: Profile, store: ProfileStore) -> NSImage? {
+    private static func backgroundCacheKey(for profile: Profile, store: ProfileStore) -> NSString? {
         guard let token = profile.iconImageToken else { return nil }
-        let key = "\(store.root.path)|\(profile.id.uuidString)|\(token)" as NSString
+        return "\(store.root.path)|\(profile.id.uuidString)|\(token)" as NSString
+    }
+
+    private static func badgeCacheKey(for profile: Profile, store: ProfileStore, size: Int) -> NSString {
+        "\(store.root.path)|\(profile.id.uuidString)|\(profile.resolvedIconText)|\(profile.resolvedIconPosition.rawValue)|\(profile.color.rawValue)|\(profile.iconImageToken ?? "")|\(size)" as NSString
+    }
+
+    static func cachedBackgroundImageIfPresent(for profile: Profile, store: ProfileStore) -> NSImage? {
+        guard let key = backgroundCacheKey(for: profile, store: store) else { return nil }
+        return backgroundCache.object(forKey: key)
+    }
+
+    static func cachedBadgeImageIfPresent(for profile: Profile, store: ProfileStore, size: Int) -> NSImage? {
+        badgeCache.object(forKey: badgeCacheKey(for: profile, store: store, size: size))
+    }
+
+    static func cachedBackgroundImage(for profile: Profile, store: ProfileStore) -> NSImage? {
+        guard let key = backgroundCacheKey(for: profile, store: store) else { return nil }
         if let cached = backgroundCache.object(forKey: key) {
             return cached
         }
@@ -599,9 +838,8 @@ enum ProfileArtwork {
         return loaded
     }
 
-    @MainActor
     static func cachedBadgeImage(for profile: Profile, store: ProfileStore, size: Int) -> NSImage? {
-        let key = "\(store.root.path)|\(profile.id.uuidString)|\(profile.resolvedIconText)|\(profile.resolvedIconPosition.rawValue)|\(profile.color.rawValue)|\(profile.iconImageToken ?? "")|\(size)" as NSString
+        let key = badgeCacheKey(for: profile, store: store, size: size)
         if let cached = badgeCache.object(forKey: key) {
             return cached
         }
@@ -619,14 +857,22 @@ enum ProfileArtwork {
         return rendered
     }
 
-    static func png(profile: Profile, store: ProfileStore, size: Int) -> Data? {
-        png(
-            text: profile.resolvedIconText,
-            position: profile.resolvedIconPosition,
-            color: profile.color,
-            backgroundImage: loadBackgroundImage(for: profile, store: store),
-            size: size
-        )
+    private struct SendableImageBox: @unchecked Sendable {
+        let image: NSImage?
+    }
+
+    static func loadCachedBackgroundImage(for profile: Profile, store: ProfileStore) async -> NSImage? {
+        if let hit = cachedBackgroundImageIfPresent(for: profile, store: store) { return hit }
+        return await Task.detached(priority: .userInitiated) {
+            SendableImageBox(image: cachedBackgroundImage(for: profile, store: store))
+        }.value.image
+    }
+
+    static func loadCachedBadgeImage(for profile: Profile, store: ProfileStore, size: Int) async -> NSImage? {
+        if let hit = cachedBadgeImageIfPresent(for: profile, store: store, size: size) { return hit }
+        return await Task.detached(priority: .userInitiated) {
+            SendableImageBox(image: cachedBadgeImage(for: profile, store: store, size: size))
+        }.value.image
     }
 
     static func renderBadgeBitmap(
@@ -678,9 +924,10 @@ enum ProfileArtwork {
                 let maxTextWidth = max(1, usableRect.width - padX * 2)
                 let maxTextHeight = max(1, usableRect.height - padY * 2)
 
+                let textColor: NSColor = backgroundImage != nil ? NSColor.white : Self.inkColor(color)
                 var attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
-                    .foregroundColor: NSColor.white
+                    .foregroundColor: textColor
                 ]
                 var measured = (text as NSString).size(withAttributes: attrs)
                 if measured.width > maxTextWidth || measured.height > maxTextHeight {
@@ -717,7 +964,7 @@ enum ProfileArtwork {
                 if backgroundImage != nil {
                     let boxRect = NSRect(x: boxX, y: boxY, width: boxWidth, height: boxHeight)
                     let pillRadius = min(boxHeight / 2, max(2, s * 0.045))
-                    NSColor.black.withAlphaComponent(0.55).setFill()
+                    NSColor.black.withAlphaComponent(0.65).setFill()
                     NSBezierPath(roundedRect: boxRect, xRadius: pillRadius, yRadius: pillRadius).fill()
                 }
 
@@ -764,6 +1011,8 @@ enum ProfileArtwork {
     }
 }
 
+// MARK: - LauncherBundle (Single-Parse Inspection, Shared Icon Builds, Bounded Concurrency)
+
 struct LauncherRefreshReport: Sendable {
     var refreshed: [String] = []
     var missing: [String] = []
@@ -777,6 +1026,23 @@ enum LauncherBundle {
     /// Exported launchers inherit this key. Launchers from 0.2.x lack it and run their own outdated copy of the open logic.
     private static func delegates(_ info: [String: Any]) -> Bool { (info["POLRLauncherProtocol"] as? Int ?? 0) >= 1 }
 
+    /// Reads and validates a launcher bundle's Info.plist once. Returns `nil` if non-existent, symlinked, or not a regular plist.
+    private static func inspectLauncherPlist(at destination: URL) -> [String: Any]? {
+        var info = stat()
+        guard Darwin.lstat(destination.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+        let plistURL = destination.appendingPathComponent("Contents/Info.plist")
+        guard Darwin.lstat(plistURL.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return nil
+        }
+        return plist
+    }
+
     static func manager(for launcherIdentifier: String, in candidates: [URL]) -> URL? {
         let identifier = launcherIdentifier.components(separatedBy: ".profile.")[0]
         return candidates.first {
@@ -786,8 +1052,12 @@ enum LauncherBundle {
     }
 
     static func isOutdated(_ launcher: URL, for profile: Profile) -> Bool {
-        guard canReplace(at: launcher), let info = bundleInfo(launcher) else { return false }
-        return info["ProfileID"] as? String == profile.id.uuidString && !delegates(info)
+        guard let info = inspectLauncherPlist(at: launcher),
+              let storedID = info["ProfileID"] as? String,
+              storedID == profile.id.uuidString else {
+            return false
+        }
+        return !delegates(info)
     }
 
     static func outdated(for profile: Profile, identifier: String) -> [URL] {
@@ -796,6 +1066,16 @@ enum LauncherBundle {
     }
 
     /// Runs the installed manager's code, so a launcher never goes stale when the manager is updated.
+    static func findManagerApp() -> URL? {
+        guard let identifier = Bundle.main.bundleIdentifier else { return nil }
+        let name = AppMetadata.displayName
+        let candidates = [
+            URL(fileURLWithPath: "/Applications/\(name).app"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(name).app")
+        ]
+        return manager(for: identifier, in: candidates)
+    }
+
     static func openThroughManager(_ id: UUID) async throws {
         let info = Bundle.main.infoDictionary ?? [:]
         let identifier = (info["CFBundleIdentifier"] as? String ?? "").components(separatedBy: ".profile.")[0]
@@ -820,8 +1100,14 @@ enum LauncherBundle {
             task.standardOutput = output
             task.standardError = FileHandle.nullDevice
             task.terminationHandler = { process in
-                if process.terminationStatus == 0 { continuation.resume(); return }
-                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                if process.terminationStatus == 0 {
+                    try? output.fileHandleForReading.close()
+                    continuation.resume()
+                    return
+                }
+                let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
+                try? output.fileHandleForReading.close()
+                let text = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(throwing: ProfileError.message(text.isEmpty ? "The profile manager stopped before Claude opened. Try again." : text))
             }
@@ -833,11 +1119,7 @@ enum LauncherBundle {
     static func canReplace(at destination: URL, forProfileID profileID: UUID? = nil) -> Bool {
         var info = stat()
         if Darwin.lstat(destination.path, &info) != 0 { return errno == ENOENT }
-        guard (info.st_mode & S_IFMT) == S_IFDIR else { return false }
-        let plistURL = destination.appendingPathComponent("Contents/Info.plist")
-        guard Darwin.lstat(plistURL.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+        guard let plist = inspectLauncherPlist(at: destination),
               let storedID = plist["ProfileID"] as? String,
               let parsedID = UUID(uuidString: storedID) else {
             return false
@@ -849,9 +1131,7 @@ enum LauncherBundle {
     }
 
     static func isStale(at destination: URL, comparedTo metadata: AppMetadata) -> Bool {
-        let plistURL = destination.appendingPathComponent("Contents/Info.plist")
-        guard let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+        guard let plist = inspectLauncherPlist(at: destination),
               let short = plist["CFBundleShortVersionString"] as? String,
               let build = plist["CFBundleVersion"] as? String else {
             return false
@@ -861,31 +1141,14 @@ enum LauncherBundle {
         return false
     }
 
-    static func export(
-        _ profile: Profile,
-        to destination: URL,
-        store: ProfileStore = .standard,
-        executableURL: URL? = Bundle.main.executableURL,
-        info: [String: Any]? = Bundle.main.infoDictionary
-    ) async throws {
-        guard canReplace(at: destination), let source = executableURL else {
-            throw ProfileError.message("Choose a new launcher filename. Existing files are never overwritten.")
-        }
-        let metadata = try AppMetadata(info: info ?? [:])
+    /// Builds `Profile.icns` once into `directory` so multi-launcher refreshes avoid repeating 7 bitmap renders and `iconutil`.
+    static func buildIconFile(for profile: Profile, store: ProfileStore, in directory: URL) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager()
-            let stage = destination.deletingLastPathComponent().appendingPathComponent(".profile-\(UUID().uuidString).app")
-            defer { try? fm.removeItem(at: stage) }
-            let macos = stage.appendingPathComponent("Contents/MacOS", isDirectory: true)
-            let resources = stage.appendingPathComponent("Contents/Resources", isDirectory: true)
-            try fm.createDirectory(at: macos, withIntermediateDirectories: true)
-            try fm.createDirectory(at: resources, withIntermediateDirectories: true)
-            try fm.copyItem(at: source, to: macos.appendingPathComponent(metadata.executable))
-            let plist = metadata.launcherInfo(profile)
-            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-                .write(to: stage.appendingPathComponent("Contents/Info.plist"))
-            let iconset = stage.appendingPathComponent("Profile.iconset", isDirectory: true)
+            let iconset = directory.appendingPathComponent("Profile-\(UUID().uuidString).iconset", isDirectory: true)
+            let icnsURL = directory.appendingPathComponent("Profile-\(UUID().uuidString).icns")
             try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: iconset) }
 
             let backgroundImage = ProfileArtwork.loadBackgroundImage(for: profile, store: store)
             var renderedBySize: [Int: Data] = [:]
@@ -912,13 +1175,54 @@ enum LauncherBundle {
                     try png.write(to: iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
                 }
             }
-            try await runLocalTool("/usr/bin/iconutil", ["-c", "icns", iconset.path, "-o", resources.appendingPathComponent("Profile.icns").path])
-            try fm.removeItem(at: iconset)
+            try await runLocalTool("/usr/bin/iconutil", ["-c", "icns", iconset.path, "-o", icnsURL.path])
+            return icnsURL
+        }.value
+    }
+
+    static func export(
+        _ profile: Profile,
+        to destination: URL,
+        store: ProfileStore = .standard,
+        executableURL: URL? = Bundle.main.executableURL,
+        info: [String: Any]? = Bundle.main.infoDictionary,
+        prebuiltICNS: URL? = nil,
+        skipInitialCanReplace: Bool = false
+    ) async throws {
+        guard let source = executableURL else {
+            throw ProfileError.message("Could not locate the POLR Switch executable to create a launcher.")
+        }
+        if !skipInitialCanReplace {
+            guard canReplace(at: destination, forProfileID: profile.id) else {
+                throw ProfileError.message("Choose a new launcher filename. Existing files are never overwritten.")
+            }
+        }
+        let metadata = try AppMetadata(info: info ?? [:])
+        let plistData = try PropertyListSerialization.data(fromPropertyList: metadata.launcherInfo(profile), format: .xml, options: 0)
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            let stage = destination.deletingLastPathComponent().appendingPathComponent(".profile-\(UUID().uuidString).app")
+            defer { try? fm.removeItem(at: stage) }
+            let macos = stage.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            let resources = stage.appendingPathComponent("Contents/Resources", isDirectory: true)
+            try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+            try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+            try fm.copyItem(at: source, to: macos.appendingPathComponent(metadata.executable))
+            try plistData.write(to: stage.appendingPathComponent("Contents/Info.plist"))
+
+            let targetICNS = resources.appendingPathComponent("Profile.icns")
+            if let prebuiltICNS {
+                try fm.copyItem(at: prebuiltICNS, to: targetICNS)
+            } else {
+                let built = try await buildIconFile(for: profile, store: store, in: stage)
+                try fm.moveItem(at: built, to: targetICNS)
+            }
+
             try await runLocalTool("/usr/bin/codesign", ["--force", "--sign", "-", stage.path])
             try await runLocalTool("/usr/bin/codesign", ["--verify", "--strict", stage.path])
             var existingInfo = stat()
             if Darwin.lstat(destination.path, &existingInfo) == 0 {
-                guard canReplace(at: destination) else {
+                guard canReplace(at: destination, forProfileID: profile.id) else {
                     throw ProfileError.message("Choose a new launcher filename. Existing files are never overwritten.")
                 }
                 _ = try fm.replaceItemAt(destination, withItemAt: stage)
@@ -936,6 +1240,8 @@ enum LauncherBundle {
     ) async -> LauncherRefreshReport {
         var report = LauncherRefreshReport()
         let fm = FileManager.default
+        var validTargets: [(path: String, url: URL)] = []
+
         for path in profile.trackedLauncherPaths {
             let url = URL(fileURLWithPath: path)
             var infoStat = stat()
@@ -955,16 +1261,69 @@ enum LauncherBundle {
                 report.failed.append((path, "Folder for \(url.lastPathComponent) is not writable."))
                 continue
             }
-            do {
-                try await export(profile, to: url, store: store, executableURL: executableURL, info: info)
-                report.refreshed.append(path)
-            } catch {
-                report.failed.append((path, error.localizedDescription))
+            validTargets.append((path, url))
+        }
+
+        guard !validTargets.isEmpty else { return report }
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("polr-icns-\(UUID().uuidString)", isDirectory: true)
+        try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let sharedICNS: URL
+        do {
+            sharedICNS = try await buildIconFile(for: profile, store: store, in: tempDir)
+        } catch {
+            for item in validTargets {
+                report.failed.append((item.path, error.localizedDescription))
+            }
+            return report
+        }
+
+        // Bounded concurrency (cap 3) across sibling launchers for this profile.
+        let concurrencyCap = 3
+        let infoCopy = info
+        let execCopy = executableURL
+        await withTaskGroup(of: (path: String, error: String?).self) { group in
+            var nextIdx = 0
+            func enqueueNext() {
+                guard nextIdx < validTargets.count else { return }
+                let target = validTargets[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    do {
+                        try await export(
+                            profile,
+                            to: target.url,
+                            store: store,
+                            executableURL: execCopy,
+                            info: infoCopy,
+                            prebuiltICNS: sharedICNS,
+                            skipInitialCanReplace: true
+                        )
+                        return (target.path, nil)
+                    } catch {
+                        return (target.path, error.localizedDescription)
+                    }
+                }
+            }
+            for _ in 0..<min(concurrencyCap, validTargets.count) {
+                enqueueNext()
+            }
+            for await outcome in group {
+                if let err = outcome.error {
+                    report.failed.append((outcome.path, err))
+                } else {
+                    report.refreshed.append(outcome.path)
+                }
+                enqueueNext()
             }
         }
         return report
     }
 }
+
+// MARK: - Login Item Manager
 
 enum LoginItemStatus: Equatable, Sendable {
     case enabled
@@ -1030,37 +1389,39 @@ final class LoginItemManager {
     }
 }
 
-@MainActor
+// MARK: - OAuth Relay Controller
+
 enum OAuthRelayController {
     private static let claudeProbeURL = URL(string: "claude://oauth-check")!
 
-    static func currentHandlerURL() -> URL? {
+    nonisolated static func currentHandlerURL() -> URL? {
         NSWorkspace.shared.urlForApplication(toOpen: claudeProbeURL)
     }
 
-    static func isPOLRSwitchDefaultHandler() -> Bool {
+    nonisolated static func isPOLRSwitchDefaultHandler() -> Bool {
         guard let current = currentHandlerURL()?.standardizedFileURL else { return false }
         return current == Bundle.main.bundleURL.standardizedFileURL
     }
 
+    @MainActor
     static func claimScheme() async throws {
         try await NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "claude")
     }
 
-    static func restoreClaudeHandler() async throws {
-        guard ClaudeLauncher.isInstalled else { return }
-        try await NSWorkspace.shared.setDefaultApplication(at: ClaudeLauncher.app, toOpenURLsWithScheme: "claude")
+    @MainActor
+    static func restoreClaudeHandler(store: ProfileStore = .standard) async throws {
+        let appURL = ClaudeLauncher.resolvedAppURL(store: store)
+        guard ClaudeLauncher.isValidClaudeApp(at: appURL) else { return }
+        try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "claude")
     }
 
+    @MainActor
     static func forward(_ url: URL, to profile: Profile, store: ProfileStore) async throws {
         guard ClaudeRelayRouter.isSupportedCallbackURL(url) else {
             throw ProfileError.message("Unsupported callback URL scheme.")
         }
         let spec = ClaudeLauncher.spec(profile, store: store)
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = false
-        config.allowsRunningApplicationSubstitution = false
-        config.arguments = spec.arguments
+        let config = ClaudeLauncher.openConfiguration(for: spec)
         do {
             _ = try await NSWorkspace.shared.open([url], withApplicationAt: spec.app, configuration: config)
         } catch {
@@ -1069,6 +1430,8 @@ enum OAuthRelayController {
         }
     }
 }
+
+// MARK: - Global HotKey Manager (with Conflict Reporting)
 
 @MainActor
 final class GlobalHotKeyManager {
@@ -1085,52 +1448,70 @@ final class GlobalHotKeyManager {
     private var onTrigger: ((Action) -> Void)?
 
     // Carbon virtual key codes for digits 1..9 and M
-    private static let digitKeyCodes: [UInt32] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
-    private static let mKeyCode: UInt32 = 46
+    static let digitKeyCodes: [UInt32] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    static let mKeyCode: UInt32 = 46
 
+    /// Returns human-readable labels for any shortcuts that macOS refused to register (conflicts).
+    @discardableResult
     func configure(
         enabled: Bool,
         profiles: [Profile],
         onTrigger: @escaping (Action) -> Void
-    ) {
+    ) -> [String] {
         unregisterAll()
         self.onTrigger = onTrigger
-        guard enabled else { return }
+        guard enabled else { return [] }
         installHandlerIfNeeded()
 
+        var conflicts: [String] = []
         var nextID: UInt32 = 1
         // ⌃⌥⌘M to toggle manager window
-        register(
+        if !register(
             id: nextID,
             keyCode: Self.mKeyCode,
             modifiers: UInt32(controlKey | optionKey | cmdKey),
             action: .toggleManager
-        )
+        ) {
+            conflicts.append("⌃⌥⌘M")
+        }
         nextID += 1
 
         // ⌃⌥1 .. ⌃⌥9 for active profiles in order
         for slot in 0..<Self.digitKeyCodes.count {
-            register(
+            if !register(
                 id: nextID,
                 keyCode: Self.digitKeyCodes[slot],
                 modifiers: UInt32(controlKey | optionKey),
                 action: .openSlot(slot)
-            )
+            ) {
+                conflicts.append("⌃⌥\(slot + 1)")
+            }
             nextID += 1
         }
 
         // Custom per-profile shortcuts
         for profile in profiles where !profile.archived {
             if let shortcut = profile.shortcut {
-                register(
+                if !register(
                     id: nextID,
                     keyCode: shortcut.keyCode,
                     modifiers: shortcut.modifiers,
                     action: .openProfile(profile.id)
-                )
+                ) {
+                    conflicts.append("\(shortcut.displayLabel) (\(profile.name))")
+                }
                 nextID += 1
             }
         }
+        return conflicts
+    }
+
+    static func isReservedShortcut(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        let ctrlOpt = UInt32(controlKey | optionKey)
+        let ctrlOptCmd = UInt32(controlKey | optionKey | cmdKey)
+        if keyCode == mKeyCode && modifiers == ctrlOptCmd { return true }
+        if digitKeyCodes.contains(keyCode) && modifiers == ctrlOpt { return true }
+        return false
     }
 
     private func installHandlerIfNeeded() {
@@ -1162,14 +1543,17 @@ final class GlobalHotKeyManager {
         InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, selfPtr, &eventHandlerRef)
     }
 
-    private func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, action: Action) {
+    @discardableResult
+    private func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, action: Action) -> Bool {
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
         let status = RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref)
         if status == noErr, let ref {
             hotKeyRefs.append(ref)
             actionsByID[id] = action
+            return true
         }
+        return false
     }
 
     func unregisterAll() {
@@ -1189,6 +1573,354 @@ final class GlobalHotKeyManager {
         }
     }
 }
+
+// MARK: - Signature-Preserving Notification Click Router
+
+@MainActor
+final class NotificationClickRouter {
+    enum Status: String {
+        case disabled
+        case idle
+        case active
+        case backoff
+    }
+
+    private(set) var status: Status = .idle
+    private var tracker = NotificationRouteTracker()
+    private var process: Process?
+    private var restartTask: Task<Void, Never>?
+    private var consecutiveFailures = 0
+    private var lineBuffer = Data()
+    private var isEnabled = true
+    private var activeRunningCount = 0
+
+    func update(enabled: Bool, runningProfileCount: Int) {
+        self.isEnabled = enabled
+        self.activeRunningCount = runningProfileCount
+        if !enabled {
+            stop()
+            status = .disabled
+            return
+        }
+        if runningProfileCount >= 2 {
+            if process == nil && restartTask == nil && consecutiveFailures < 4 {
+                startLogStream()
+            }
+        } else {
+            stop()
+            status = .idle
+        }
+    }
+
+    func stop() {
+        restartTask?.cancel()
+        restartTask = nil
+        if let proc = process {
+            proc.terminationHandler = nil
+            if proc.isRunning {
+                proc.terminate()
+            }
+            process = nil
+        }
+        lineBuffer.removeAll(keepingCapacity: false)
+    }
+
+    private func startLogStream() {
+        stop()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        proc.arguments = [
+            "stream",
+            "--style", "compact",
+            "--predicate", "process == \"usernoted\" AND eventMessage CONTAINS \"com.anthropic.claudefordesktop\""
+        ]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            Task { @MainActor [weak self] in
+                self?.consume(chunk)
+            }
+        }
+        proc.terminationHandler = { [weak self] _ in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForReading.close()
+            Task { @MainActor [weak self] in
+                self?.handleStreamExit()
+            }
+        }
+
+        do {
+            try proc.run()
+            self.process = proc
+            self.status = .active
+            self.consecutiveFailures = 0
+        } catch {
+            self.process = nil
+            self.status = .backoff
+            self.consecutiveFailures += 1
+        }
+    }
+
+    private func consume(_ chunk: Data) {
+        lineBuffer.append(chunk)
+        let newline: UInt8 = 0x0A
+        while let idx = lineBuffer.firstIndex(of: newline) {
+            let lineData = lineBuffer[..<idx]
+            lineBuffer.removeSubrange(...idx)
+            let line = String(decoding: lineData, as: UTF8.self)
+            handleLine(line)
+        }
+        if lineBuffer.count > 16_384 {
+            lineBuffer.removeAll(keepingCapacity: true)
+        }
+    }
+
+    private func handleLine(_ line: String) {
+        guard let event = UserNotedLogParser.parseLine(line) else { return }
+        switch event {
+        case .posted(let identifier, let pid):
+            tracker.recordPost(identifier: identifier, pid: pid)
+        case .clicked(let identifier):
+            guard let targetPID = tracker.consumeClick(identifier: identifier) else { return }
+            activateIfDifferent(targetPID: targetPID)
+        }
+    }
+
+    private func activateIfDifferent(targetPID: pid_t) {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication,
+              frontmost.bundleIdentifier == ClaudeLauncher.bundleIdentifier,
+              frontmost.processIdentifier != targetPID else {
+            return
+        }
+        guard let targetApp = NSRunningApplication(processIdentifier: targetPID),
+              !targetApp.isTerminated,
+              targetApp.bundleIdentifier == ClaudeLauncher.bundleIdentifier else {
+            return
+        }
+        _ = targetApp.activate(options: [])
+    }
+
+    private func handleStreamExit() {
+        process = nil
+        guard isEnabled && activeRunningCount >= 2 else {
+            status = isEnabled ? .idle : .disabled
+            return
+        }
+        consecutiveFailures += 1
+        if consecutiveFailures >= 4 {
+            status = .backoff
+            return
+        }
+        status = .backoff
+        let delaySeconds = Int(pow(2.0, Double(consecutiveFailures - 1)))
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard !Task.isCancelled else { return }
+            self?.restartTask = nil
+            if let self, self.isEnabled && self.activeRunningCount >= 2 {
+                self.startLogStream()
+            }
+        }
+    }
+}
+
+// MARK: - Guided Uninstall Controller
+
+@MainActor
+enum UninstallController {
+    static func uninstall(
+        store: ProfileStore,
+        loginItemManager: LoginItemManager? = nil,
+        restoreClaudeHandler: Bool = true
+    ) async throws {
+        let profiles = (try? store.load()) ?? []
+        let snap = ClaudeLauncher.snapshot(profiles: profiles, store: store)
+        guard snap.running.isEmpty && snap.drifted.isEmpty else {
+            throw ProfileError.message("Quit all running Claude profiles before uninstalling POLR Switch.")
+        }
+
+        let manager = loginItemManager ?? LoginItemManager()
+        _ = try? manager.setEnabled(false)
+        if restoreClaudeHandler {
+            try? await OAuthRelayController.restoreClaudeHandler(store: store)
+        }
+
+        let fm = FileManager.default
+        var trackedLaunchers: Set<String> = []
+        for profile in profiles {
+            if !profile.isMain {
+                let copy = ClaudeLauncher.spec(profile, store: store).app
+                try? ClaudeLauncher.setCopyImmutable(copy, immutable: false)
+            }
+            for path in profile.trackedLauncherPaths {
+                trackedLaunchers.insert(path)
+            }
+        }
+
+        for path in trackedLaunchers {
+            let url = URL(fileURLWithPath: path)
+            var st = stat()
+            guard Darwin.lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) != S_IFLNK else { continue }
+            try? fm.trashItem(at: url, resultingItemURL: nil)
+        }
+
+        var rootStat = stat()
+        if Darwin.lstat(store.root.path, &rootStat) == 0, (rootStat.st_mode & S_IFMT) != S_IFLNK {
+            try fm.trashItem(at: store.root, resultingItemURL: nil)
+        }
+    }
+}
+
+// MARK: - CLI Symlink Installer
+
+enum CLISymlinkInstaller {
+    static func install(
+        cliBinaryURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/polr-switch")
+    ) throws -> URL {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: cliBinaryURL.path) else {
+            throw ProfileError.message("The bundled polr-switch CLI binary was not found inside POLR Switch.app.")
+        }
+
+        let candidates: [URL] = [
+            URL(fileURLWithPath: "/usr/local/bin/polr-switch"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/polr-switch")
+        ]
+
+        var lastError: Error?
+        for target in candidates {
+            let dir = target.deletingLastPathComponent()
+            do {
+                if !fm.fileExists(atPath: dir.path) {
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                }
+                guard fm.isWritableFile(atPath: dir.path) else { continue }
+                var st = stat()
+                if Darwin.lstat(target.path, &st) == 0 {
+                    guard (st.st_mode & S_IFMT) == S_IFLNK else {
+                        throw ProfileError.message("Refusing to overwrite existing non-symlink file at \(target.path).")
+                    }
+                    try fm.removeItem(at: target)
+                }
+                try fm.createSymbolicLink(at: target, withDestinationURL: cliBinaryURL)
+                return target
+            } catch {
+                lastError = error
+                if target == candidates.first && (error is ProfileError) {
+                    throw error
+                }
+            }
+        }
+        throw lastError ?? ProfileError.message("Could not write a symlink to /usr/local/bin or ~/.local/bin.")
+    }
+}
+
+// MARK: - Error Mapper
+
+enum ErrorMapper {
+    static func map(
+        _ error: Error,
+        title: String,
+        canRetry: Bool = false,
+        canRestoreBackup: Bool = false,
+        releasePageURL: URL? = nil
+    ) -> PresentedError {
+        var actions: [RecoveryActionKind] = []
+        if canRetry { actions.append(.retry) }
+        if canRestoreBackup { actions.append(.restoreBackup) }
+        if releasePageURL != nil { actions.append(.openReleasePage) }
+        actions.append(.copyDiagnostics)
+
+        if let toolErr = error as? LocalToolError {
+            let summary: String
+            switch toolErr.toolName {
+            case "codesign":
+                summary = "macOS code signature verification failed. Check that Claude Desktop is intact and try again."
+            case "cp":
+                summary = "Could not copy files on disk. Check available disk space and folder permissions."
+            case "iconutil":
+                summary = "Could not build the macOS icon bundle for this profile."
+            case "ditto":
+                summary = "Could not unpack the downloaded release archive."
+            case "spctl":
+                summary = "macOS Gatekeeper rejected the downloaded app signature."
+            default:
+                summary = "A local system command (\(toolErr.toolName)) failed while completing this action."
+            }
+            let details = "Tool: \(toolErr.toolName)\nExit code: \(toolErr.exitCode)\nOutput:\n\(toolErr.output.isEmpty ? "(no output)" : toolErr.output)"
+            if !actions.contains(.copyDetails) { actions.insert(.copyDetails, at: min(1, actions.count)) }
+            return PresentedError(
+                title: title,
+                summary: summary,
+                technicalDetails: details,
+                recoveryActions: actions,
+                releasePageURL: releasePageURL
+            )
+        }
+
+        if let profileErr = error as? ProfileError {
+            let summary = profileErr.localizedDescription
+            var finalActions = actions
+            if profileErr.isCorruptRegistry && canRestoreBackup && !finalActions.contains(.restoreBackup) {
+                finalActions.insert(.restoreBackup, at: 0)
+            }
+            return PresentedError(
+                title: title,
+                summary: summary,
+                technicalDetails: nil,
+                recoveryActions: finalActions,
+                releasePageURL: releasePageURL
+            )
+        }
+
+        if let urlErr = error as? URLError {
+            let summary: String
+            switch urlErr.code {
+            case .notConnectedToInternet, .networkConnectionLost:
+                summary = "No internet connection is available. Check your network and try again."
+            case .timedOut:
+                summary = "The network request timed out. Try again shortly."
+            default:
+                summary = "Could not complete the network request."
+            }
+            let details = "URLError (\(urlErr.code.rawValue)): \(urlErr.localizedDescription)"
+            return PresentedError(
+                title: title,
+                summary: summary,
+                technicalDetails: details,
+                recoveryActions: actions,
+                releasePageURL: releasePageURL
+            )
+        }
+
+        let nsErr = error as NSError
+        let summary: String
+        if nsErr.domain == NSCocoaErrorDomain {
+            summary = "macOS could not read or write the required file. Check folder permissions and disk space."
+        } else if nsErr.domain.lowercased().contains("servicemanagement") || nsErr.domain.contains("SMAppService") {
+            summary = "macOS could not update Login Items. Open System Settings > General > Login Items to manage POLR Switch."
+        } else {
+            summary = nsErr.localizedDescription
+        }
+        let details = "Domain: \(nsErr.domain)\nCode: \(nsErr.code)\nDescription: \(nsErr.localizedDescription)"
+        return PresentedError(
+            title: title,
+            summary: summary,
+            technicalDetails: details,
+            recoveryActions: actions,
+            releasePageURL: releasePageURL
+        )
+    }
+}
+
+// MARK: - App Updater
 
 enum UpdateMode: String, CaseIterable, Sendable {
     case automatic = "Automatic"
