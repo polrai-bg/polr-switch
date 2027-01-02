@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - name: Check scripts and whitespace
         run: |
-          bash -n build.sh release.sh
+          bash -n build.sh release.sh scripts/capture-window-screenshots.sh
           git diff --check
       - name: Build and run regression checks
         run: bash build.sh
@@ -23,3 +23,11 @@ jobs:
         run: |
           APP_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' Info.plist)
           bash release.sh "dist/$APP_NAME.app"
+      - name: Capture List and Cards window screenshots
+        run: bash scripts/capture-window-screenshots.sh screenshots
+      - name: Upload window screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error

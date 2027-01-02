@@ -24,7 +24,7 @@ SOURCES=(
 )
 xcrun swiftc "${SWIFT_ARGS[@]}" "${SOURCES[@]}" "$SOURCE_DIR/Tests.swift" -o "$BUILD_DIR/profile-tests"
 "$BUILD_DIR/profile-tests"
-xcrun swiftc "${SWIFT_ARGS[@]}" -O "${SOURCES[@]}" "$SOURCE_DIR/App.swift" -o "$APP_PATH/Contents/MacOS/$EXECUTABLE"
+xcrun swiftc "${SWIFT_ARGS[@]}" -O "${SOURCES[@]}" "$SOURCE_DIR/App.swift" "$SOURCE_DIR/ProfileCardsView.swift" -o "$APP_PATH/Contents/MacOS/$EXECUTABLE"
 xcrun swiftc "${SWIFT_ARGS[@]}" -O "${SOURCES[@]}" "$SOURCE_DIR/CLI.swift" -o "$APP_PATH/Contents/MacOS/polr-switch"
 ICONSET="$BUILD_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET"

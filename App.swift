@@ -1663,6 +1663,7 @@ enum Entry {
 struct POLRSwitchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = ProfilesModel.shared
+    @AppStorage(ProfileViewMode.storageKey) private var profileViewMode = ProfileViewMode.list.rawValue
     private let isLauncher = Bundle.main.object(forInfoDictionaryKey: "ProfileID") != nil
 
     var body: some Scene {
@@ -1729,6 +1730,33 @@ struct POLRSwitchApp: App {
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                     .disabled(!model.canOpen(profile))
                 }
+            }
+            CommandGroup(after: .sidebar) {
+                Button {
+                    profileViewMode = ProfileViewMode.list.rawValue
+                } label: {
+                    if profileViewMode != ProfileViewMode.cards.rawValue {
+                        Label("as List", systemImage: "checkmark")
+                    } else {
+                        Text("as List")
+                    }
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button {
+                    profileViewMode = ProfileViewMode.cards.rawValue
+                } label: {
+                    if profileViewMode == ProfileViewMode.cards.rawValue {
+                        Label("as Cards", systemImage: "checkmark")
+                    } else {
+                        Text("as Cards")
+                    }
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Divider()
+
+                Toggle(AppCopy.showArchived, isOn: $model.showArchived)
             }
             CommandGroup(after: .appInfo) {
                 Button(model.checkingForAppUpdate ? "Checking for Updates..." : AppCopy.checkForUpdates) {
@@ -1882,7 +1910,7 @@ private func formatBytes(_ bytes: Int64) -> String {
 
 // MARK: - Adaptive Accessible Nebula Design System
 
-private struct NebulaTheme: Equatable {
+struct NebulaTheme: Equatable {
     let palette: NebulaPalette
 
     var isDark: Bool { palette.isDark }
@@ -1895,6 +1923,8 @@ private struct NebulaTheme: Equatable {
     var line: Color { Color(rgb: palette.line) }
     var star: Color { Color(rgb: palette.star) }
     var muted: Color { Color(rgb: palette.muted) }
+    var secondary: Color { Color(rgb: palette.secondary) }
+    var closedInk: Color { Color(rgb: palette.closedInk) }
     var accentFill: Color { Color(rgb: palette.accentFill) }
     var accentFillHover: Color { Color(rgb: palette.accentFillHover) }
     var accentText: Color { Color(rgb: palette.accentText) }
@@ -1921,6 +1951,10 @@ private struct NebulaTheme: Equatable {
     var disabledBorder: Color { Color(rgb: palette.disabledBorder) }
     var hoverSurface: Color { Color(rgb: palette.hoverSurface) }
     var focusRing: Color { Color(rgb: palette.focusRing) }
+    var selectedSegment: Color { Color(rgb: palette.selectedSegment) }
+    var selectedRow: Color { Color(rgb: palette.selectedRow) }
+    var selectedRowOutline: Color { Color(rgb: palette.selectedRowOutline) }
+    var keyCap: Color { Color(rgb: palette.keyCap) }
     var clear: Color { Color(rgb: palette.clear) }
 
     func tonePalette(for tone: InlineNotice.Tone) -> (fg: Color, bg: Color, border: Color, icon: String) {
@@ -1970,7 +2004,7 @@ private extension View {
     }
 }
 
-private enum Nebula {
+enum Nebula {
     static func prose(_ style: Font.TextStyle = .body, weight: Font.Weight = .regular) -> Font {
         .system(style).weight(weight)
     }
@@ -1988,14 +2022,16 @@ private extension Color {
     }
 }
 
-private enum NebulaButtonRole {
+enum NebulaButtonRole {
     case standard
     case prominent
     case destructive
 }
 
-private struct NebulaButtonStyle: ButtonStyle {
+struct NebulaButtonStyle: ButtonStyle {
     var role: NebulaButtonRole = .standard
+    var large: Bool = false
+    var compact: Bool = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.nebulaTheme) private var theme
 
@@ -2003,6 +2039,8 @@ private struct NebulaButtonStyle: ButtonStyle {
         NebulaButtonBody(
             configuration: configuration,
             role: role,
+            large: large,
+            compact: compact,
             enabled: enabled,
             theme: theme
         )
@@ -2012,6 +2050,8 @@ private struct NebulaButtonStyle: ButtonStyle {
 private struct NebulaButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let role: NebulaButtonRole
+    var large: Bool = false
+    var compact: Bool = false
     let enabled: Bool
     let theme: NebulaTheme
     @State private var hovered = false
@@ -2031,7 +2071,7 @@ private struct NebulaButtonBody: View {
         switch role {
         case .prominent: return hovered ? theme.accentFillHover : theme.accentFill
         case .destructive: return hovered ? theme.dangerSurfaceHover : theme.dangerSurface
-        case .standard: return hovered ? theme.hoverSurface : theme.card
+        case .standard: return hovered ? theme.hoverSurface : theme.controlSurface
         }
     }
 
@@ -2041,19 +2081,19 @@ private struct NebulaButtonBody: View {
         switch role {
         case .prominent: return theme.clear
         case .destructive: return theme.dangerBorder
-        case .standard: return hovered ? theme.focusRing : theme.line
+        case .standard: return hovered ? theme.focusRing : theme.controlBorder
         }
     }
 
     var body: some View {
         configuration.label
-            .font(Nebula.prose(.callout, weight: .semibold))
+            .font(.system(size: large ? 15 : (compact ? 13 : 14), weight: .semibold))
             .foregroundStyle(foreground)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(background, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusMedium))
+            .padding(.horizontal, compact ? 12 : (large ? 22 : 16))
+            .frame(minHeight: compact ? 32 : (large ? 44 : 36))
+            .background(background, in: RoundedRectangle(cornerRadius: compact ? 8 : (large ? 12 : NebulaMetrics.radiusMedium)))
             .overlay(
-                RoundedRectangle(cornerRadius: NebulaMetrics.radiusMedium)
+                RoundedRectangle(cornerRadius: compact ? 8 : (large ? 12 : NebulaMetrics.radiusMedium))
                     .strokeBorder(border, lineWidth: isFocused ? NebulaMetrics.strokeFocused : (hovered && enabled ? 1.5 : NebulaMetrics.strokeHairline))
             )
             .opacity(configuration.isPressed && enabled ? 0.85 : 1)
@@ -2063,7 +2103,7 @@ private struct NebulaButtonBody: View {
     }
 }
 
-private enum NebulaChipTone {
+enum NebulaChipTone {
     case online
     case offline
     case inProgress
@@ -2071,10 +2111,11 @@ private enum NebulaChipTone {
     case danger
 }
 
-private struct NebulaChip: View {
+struct NebulaChip: View {
     let text: String
     var tone: NebulaChipTone = .offline
     var accessibilityText: String? = nil
+    var showsDot: Bool = false
 
     @Environment(\.nebulaTheme) private var theme
 
@@ -2088,9 +2129,9 @@ private struct NebulaChip: View {
             bg = theme.mint
             border = theme.mintBorder
         case .offline:
-            fg = theme.muted
-            bg = theme.card
-            border = theme.line
+            fg = theme.closedInk
+            bg = theme.controlSurface
+            border = theme.controlBorder
         case .inProgress, .warning:
             fg = theme.warning
             bg = theme.warningSurface
@@ -2100,19 +2141,25 @@ private struct NebulaChip: View {
             bg = theme.dangerSurface
             border = theme.dangerBorder
         }
-        return HStack(spacing: 5) {
+        return HStack(spacing: 7) {
             if tone == .inProgress {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.75)
+                    .accessibilityHidden(true)
+            } else if showsDot {
+                Circle()
+                    .fill(tone == .online ? theme.mintInk : Color.clear)
+                    .overlay(Circle().strokeBorder(tone == .online ? Color.clear : theme.muted, lineWidth: 1.5))
+                    .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
             }
             Text(text)
                 .font(Nebula.mono(11, relativeTo: .caption2, weight: .bold))
         }
         .foregroundStyle(fg)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 11)
+        .frame(height: 26)
         .background(bg, in: Capsule())
         .overlay(Capsule().strokeBorder(border, lineWidth: NebulaMetrics.strokeHairline))
         .accessibilityElement(children: .ignore)
@@ -2224,6 +2271,7 @@ struct ProfilesView: View {
     @AppStorage("setupGuideExpanded") private var setupGuideExpanded = true
     @AppStorage("setupGuideDismissed") private var setupGuideDismissed = false
     @AppStorage("snoozedUpdateUntil") private var snoozedUpdateUntil: Double = 0
+    @AppStorage(ProfileViewMode.storageKey) private var profileViewMode = ProfileViewMode.list.rawValue
 
     @State private var editing = false
     @State private var editingProfile: Profile?
@@ -2236,6 +2284,11 @@ struct ProfilesView: View {
     @State private var showHealthCheck = false
     @State private var showImportSheet = false
     @State private var showUninstallSheet = false
+    @FocusState private var sidebarFocused: Bool
+
+    private var viewMode: ProfileViewMode {
+        ProfileViewMode.resolved(profileViewMode)
+    }
 
     private var isUpdateBannerSnoozed: Bool {
         Date().timeIntervalSince1970 < snoozedUpdateUntil
@@ -2280,31 +2333,22 @@ struct ProfilesView: View {
 
     private var rootSurfaceContent: some View {
         ZStack(alignment: .topTrailing) {
-            VStack(alignment: .leading, spacing: NebulaMetrics.paddingStandard) {
-                topBar
+            VStack(spacing: 0) {
+                toolbar
                 banners
-                HStack(alignment: .top, spacing: 14) {
-                    if model.available {
-                        drawer
-                    }
-                    if let profile = model.selectedProfile {
-                        console(profile)
-                    } else if !model.available {
-                        startupBlockedView
+                    .padding(.horizontal, 18)
+                    .padding(.top, bannersVisible ? 12 : 0)
+                Group {
+                    if viewMode == .cards {
+                        cardsContent
                     } else {
-                        ContentUnavailableView(
-                            "Your Claude profiles",
-                            systemImage: "square.stack.3d.up",
-                            description: Text("Add a profile to keep another account signed in.")
-                        )
-                        .foregroundStyle(theme.muted)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        listContent
                     }
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: profileViewMode)
+                footer
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             if let toast = model.toastMessage {
                 HStack(spacing: 8) {
@@ -2312,7 +2356,7 @@ struct ProfilesView: View {
                         .foregroundStyle(theme.mintInk)
                         .accessibilityHidden(true)
                     Text(toast)
-                        .font(Nebula.prose(.callout, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(theme.star)
                 }
                 .padding(.horizontal, 14)
@@ -2345,6 +2389,11 @@ struct ProfilesView: View {
                 model.requestToggleWindow = false
                 openWindow(id: "profiles")
                 NSApp.activate()
+            }
+            .onChange(of: profileViewMode) { _, _ in
+                if viewMode == .list {
+                    sidebarFocused = true
+                }
             }
     }
 
@@ -2440,47 +2489,106 @@ struct ProfilesView: View {
             }
     }
 
-    private func state(_ profile: Profile) -> CoreState {
-        if profile.archived { return .archived }
-        if model.updating.contains(profile.id) { return .updating }
-        if model.quitting.contains(profile.id) || model.relaunching.contains(profile.id) { return .quitting }
-        if model.opening.contains(profile.id) { return .opening }
-        if model.exporting.contains(profile.id) { return .exporting }
-        return model.running.contains(profile.id) ? .online : .offline
+    private var bannersVisible: Bool {
+        !activeBannerItems.isEmpty
     }
 
-    private func chipTone(for state: CoreState) -> NebulaChipTone {
-        switch state {
-        case .online: return .online
-        case .opening, .quitting, .updating, .exporting: return .inProgress
-        case .offline, .archived: return .offline
+    private var listContent: some View {
+        HStack(spacing: 0) {
+            if model.available {
+                drawer
+            }
+            if let profile = model.selectedProfile {
+                console(profile)
+            } else if !model.available {
+                startupBlockedView
+            } else {
+                ContentUnavailableView(
+                    "Your Claude profiles",
+                    systemImage: "square.stack.3d.up",
+                    description: Text("Add a profile to keep another account signed in.")
+                )
+                .foregroundStyle(theme.muted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.void)
+            }
         }
     }
 
-    // MARK: - Slim Unified Top Bar
+    private var cardsContent: some View {
+        Group {
+            if !model.available {
+                startupBlockedView
+            } else if model.visibleProfiles.isEmpty {
+                ContentUnavailableView(
+                    "Your Claude profiles",
+                    systemImage: "square.stack.3d.up",
+                    description: Text("Add a profile to keep another account signed in.")
+                )
+                .foregroundStyle(theme.muted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProfileCardsView(
+                    model: model,
+                    theme: theme,
+                    viewMode: Binding(
+                        get: { viewMode },
+                        set: { profileViewMode = $0.rawValue }
+                    ),
+                    onEdit: { profile in
+                        editingProfile = profile
+                        editing = true
+                    },
+                    onArchive: { archiveCandidate = $0 },
+                    onCopyMCP: { mcpCopyTarget = $0 },
+                    onShowSetupGuide: {
+                        profileViewMode = ProfileViewMode.list.rawValue
+                        setupGuideDismissed = false
+                        setupGuideExpanded = true
+                    }
+                )
+            }
+        }
+    }
 
-    private var topBar: some View {
+    // MARK: - Toolbar
+
+    private var toolbar: some View {
         let live = model.activeProfiles
         let online = live.filter { model.running.contains($0.id) }.count
         return HStack(spacing: 10) {
             Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
                 .resizable()
-                .frame(width: 26, height: 26)
+                .frame(width: 22, height: 22)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .accessibilityHidden(true)
             Text(AppCopy.brandTitle)
-                .font(Nebula.prose(.headline, weight: .bold))
+                .font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            NebulaChip(
-                text: AppCopy.runningCountChip(online: online, total: live.count),
-                tone: online > 0 ? .online : .offline,
-                accessibilityText: "\(online) of \(live.count) profiles running"
-            )
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(online > 0 ? theme.mintInk : Color.clear)
+                    .overlay(Circle().strokeBorder(online > 0 ? Color.clear : theme.muted, lineWidth: 1.5))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                Text(AppCopy.runningCountChip(online: online, total: live.count))
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.secondary)
+            }
+            .padding(.leading, 16)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(theme.controlBorder).frame(width: 1, height: 16)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(online) of \(live.count) profiles running")
             Spacer(minLength: 8)
-            Toggle(AppCopy.showArchived, isOn: $model.showArchived)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(Nebula.prose(.caption, weight: .medium))
-                .foregroundStyle(theme.muted)
+            ProfileViewToggle(
+                mode: Binding(
+                    get: { viewMode },
+                    set: { profileViewMode = $0.rawValue }
+                ),
+                theme: theme
+            )
 
             Menu {
                 Button(AppCopy.openAll) { model.openAll() }
@@ -2503,22 +2611,23 @@ struct ProfilesView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .accessibilityLabel("More actions")
-
             Button {
                 editingProfile = nil
                 editing = true
             } label: {
                 Label(AppCopy.newProfile, systemImage: "plus")
             }
-            .buttonStyle(NebulaButtonStyle(role: .prominent))
+            .buttonStyle(NebulaButtonStyle())
             .disabled(!model.available)
             .help("Create a new profile (⌘N)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 18)
+        .frame(height: 56)
         .frame(maxWidth: .infinity)
-        .background(theme.deck, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusCard))
-        .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusCard).strokeBorder(theme.line, lineWidth: 1))
+        .background(theme.deck)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.line).frame(height: 1)
+        }
     }
 
     // MARK: - Prioritized Banner Queue
@@ -2703,7 +2812,7 @@ struct ProfilesView: View {
                 .foregroundStyle(fg)
                 .accessibilityHidden(true)
             Text(message)
-                .font(Nebula.prose(.callout, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(fg)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
@@ -2716,19 +2825,20 @@ struct ProfilesView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(bg, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusLarge))
         .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusLarge).strokeBorder(border, lineWidth: 1))
+        .padding(.bottom, 8)
     }
 
     private var startupBlockedView: some View {
         VStack(spacing: 14) {
             Image(systemName: "externaldrive.badge.exclamationmark")
-                .font(Nebula.prose(.largeTitle, weight: .medium))
+                .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(theme.danger)
                 .accessibilityHidden(true)
             Text("Profiles are currently unavailable")
-                .font(Nebula.prose(.title3, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text(model.startupError ?? "Fix the registry issue above and retry startup.")
-                .font(Nebula.prose(.callout))
+                .font(.system(size: 13))
                 .foregroundStyle(theme.muted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
@@ -2742,14 +2852,13 @@ struct ProfilesView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.deck, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel))
-        .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel).strokeBorder(theme.line, lineWidth: 1))
+        .background(theme.void)
     }
 
     // MARK: - Profile Detail Console
 
     private func console(_ profile: Profile) -> some View {
-        let core = state(profile)
+        let core = profileCoreState(profile, model: model)
         let isRunning = model.running.contains(profile.id)
         let isOpening = model.opening.contains(profile.id)
         let isQuitting = model.quitting.contains(profile.id)
@@ -2760,245 +2869,259 @@ struct ProfilesView: View {
         let usage = model.usageSummaries[profile.id]
         let sizeBytes = model.profileSizes[profile.id]
 
-        return VStack(spacing: 0) {
-            ScrollView(showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Header
-                    HStack(alignment: .center, spacing: 14) {
-                        ProfileBadge(profile: profile, size: 48)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(profile.name)
-                                    .font(Nebula.prose(.title2, weight: .bold))
-                                    .lineLimit(2)
-                                    .accessibilityAddTraits(.isHeader)
-                                if isStale {
-                                    NebulaChip(
-                                        text: AppCopy.updateAvailable,
-                                        tone: .warning,
-                                        accessibilityText: "Update available for \(profile.name)"
-                                    )
-                                }
-                            }
-                            HStack(spacing: 8) {
-                                Text(core.statusLine)
-                                    .font(Nebula.prose(.callout, weight: .medium))
-                                    .foregroundStyle(core.isOnline ? theme.mintInk : theme.muted)
-                                if let cloneVer, !profile.isMain {
-                                    Text("Copy v\(cloneVer)")
-                                        .font(Nebula.mono(11, relativeTo: .caption2, weight: .regular))
-                                        .foregroundStyle(theme.muted)
-                                }
-                                if let sizeBytes, sizeBytes > 0 {
-                                    Text("· \(formatBytes(sizeBytes))")
-                                        .font(Nebula.mono(11, relativeTo: .caption2, weight: .regular))
-                                        .foregroundStyle(theme.muted)
-                                }
+        return ScrollView(showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 16) {
+                // Header
+                HStack(alignment: .center, spacing: 16) {
+                    ProfileBadge(profile: profile, size: 60)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(profile.name)
+                                .font(Nebula.prose(.title2, weight: .bold))
+                                .lineLimit(2)
+                                .accessibilityAddTraits(.isHeader)
+                            if isStale {
+                                NebulaChip(
+                                    text: AppCopy.updateAvailable,
+                                    tone: .warning,
+                                    accessibilityText: "Update available for \(profile.name)"
+                                )
                             }
                         }
-                        Spacer(minLength: 0)
-                        Button {
-                            editingProfile = profile
-                            editing = true
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
+                        HStack(spacing: 8) {
+                            Text(core.statusLine)
                                 .font(Nebula.prose(.callout, weight: .medium))
-                                .frame(width: 20, height: 20)
-                        }
-                        .buttonStyle(NebulaButtonStyle())
-                        .help("Edit profile name, icon, and options (⌘E)")
-                        .accessibilityLabel(AppCopy.editProfile)
-                    }
-
-                    if !profile.isMain && model.pendingRelaunch.contains(profile.id) && isRunning {
-                        inlineBanner(
-                            icon: "arrow.clockwise.circle",
-                            message: "Icon or name changed while \(profile.name) is running.",
-                            fg: theme.info,
-                            bg: theme.infoSurface,
-                            border: theme.infoBorder
-                        ) {
-                            Button(AppCopy.relaunchToApplyIcon) { model.relaunch(profile) }
-                                .buttonStyle(NebulaButtonStyle(role: .prominent))
-                                .disabled(model.relaunching.contains(profile.id))
-                        }
-                    }
-
-                    if isStale && !profile.isMain {
-                        inlineBanner(
-                            icon: "arrow.triangle.2.circlepath",
-                            message: "Copy version \(cloneVer ?? "unknown") is behind installed Claude \(model.version).",
-                            fg: theme.warning,
-                            bg: theme.warningSurface,
-                            border: theme.warningBorder
-                        ) {
-                            Button(model.updating.contains(profile.id) ? AppCopy.updatingClaude : AppCopy.relaunchAndUpdate) {
-                                model.relaunchAndUpdate(profile)
+                                .foregroundStyle(core.isOnline ? theme.mintInk : theme.muted)
+                            if let cloneVer, !profile.isMain {
+                                Text("Copy v\(cloneVer)")
+                                    .font(Nebula.mono(11, relativeTo: .caption2, weight: .regular))
+                                    .foregroundStyle(theme.muted)
                             }
+                            if let sizeBytes, sizeBytes > 0 {
+                                Text("· \(formatBytes(sizeBytes))")
+                                    .font(Nebula.mono(11, relativeTo: .caption2, weight: .regular))
+                                    .foregroundStyle(theme.muted)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    NebulaChip(
+                        text: core.chip,
+                        tone: profileChipTone(for: core),
+                        accessibilityText: core.accessibilityStatusLabel,
+                        showsDot: true
+                    )
+                    Button {
+                        editingProfile = profile
+                        editing = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(Nebula.prose(.callout, weight: .medium))
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(NebulaButtonStyle())
+                    .help("Edit profile name, icon, and options (⌘E)")
+                    .accessibilityLabel(AppCopy.editProfile)
+                }
+
+                if !profile.isMain && model.pendingRelaunch.contains(profile.id) && isRunning {
+                    inlineBanner(
+                        icon: "arrow.clockwise.circle",
+                        message: "Icon or name changed while \(profile.name) is running.",
+                        fg: theme.info,
+                        bg: theme.infoSurface,
+                        border: theme.infoBorder
+                    ) {
+                        Button(AppCopy.relaunchToApplyIcon) { model.relaunch(profile) }
                             .buttonStyle(NebulaButtonStyle(role: .prominent))
-                            .disabled(model.updating.contains(profile.id))
-                        }
-                    }
-
-                    if profile.archived {
-                        Text("Your data is still here. Restore this profile to open it again.")
-                            .font(Nebula.prose(.callout))
-                            .foregroundStyle(theme.muted)
-                        HStack(spacing: 10) {
-                            Button(AppCopy.restoreProfile) { model.archive(profile) }
-                                .buttonStyle(NebulaButtonStyle(role: .prominent))
-                            if !profile.isMain {
-                                Button(AppCopy.moveToTrash) { trashCandidate = profile }
-                                    .buttonStyle(NebulaButtonStyle(role: .destructive))
-                            }
-                        }
-                    } else {
-                        // Wrapping Primary Action Bar
-                        FlowLayout(spacing: 10) {
-                            Button { model.open(profile) } label: {
-                                HStack(spacing: 6) {
-                                    if isOpening {
-                                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                                    } else {
-                                        Image(systemName: isRunning ? "arrow.up.forward.app" : "play.fill").accessibilityHidden(true)
-                                    }
-                                    Text(AppCopy.primaryActionLabel(running: isRunning, opening: isOpening))
-                                }
-                            }
-                            .buttonStyle(NebulaButtonStyle(role: .prominent))
-                            .disabled(!model.canOpen(profile))
-
-                            if isRunning || isQuitting {
-                                Button { model.quit(profile) } label: {
-                                    HStack(spacing: 6) {
-                                        if isQuitting {
-                                            ProgressView().controlSize(.small).accessibilityHidden(true)
-                                        } else {
-                                            Image(systemName: "xmark").accessibilityHidden(true)
-                                        }
-                                        Text(isQuitting ? AppCopy.quittingClaude : AppCopy.quitClaude)
-                                    }
-                                }
-                                .buttonStyle(NebulaButtonStyle())
-                                .disabled(!model.canQuit(profile))
-                            }
-
-                            Menu {
-                                Button {
-                                    model.export(profile)
-                                } label: {
-                                    Label(isExporting ? AppCopy.creatingLauncher : AppCopy.createLauncher, systemImage: "app.badge")
-                                }
-                                .disabled(isExporting)
-
-                                if !profile.isMain {
-                                    Button {
-                                        if model.armedRelayProfileID == profile.id {
-                                            Task { await model.disarmSignInRelay() }
-                                        } else {
-                                            model.armSignInRelay(for: profile)
-                                        }
-                                    } label: {
-                                        Label(
-                                            model.armedRelayProfileID == profile.id ? AppCopy.disarmRelay : AppCopy.signInRelay,
-                                            systemImage: "arrow.triangle.branch"
-                                        )
-                                    }
-                                    .disabled(!model.claudeInstalled)
-                                }
-
-                                Button {
-                                    duplicateSource = profile
-                                } label: {
-                                    Label(AppCopy.duplicateProfile, systemImage: "plus.square.on.square")
-                                }
-
-                                Button {
-                                    mcpCopyTarget = profile
-                                } label: {
-                                    Label(AppCopy.copyMCPServers, systemImage: "doc.on.doc")
-                                }
-
-                                if !profile.isMain {
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        trashCandidate = profile
-                                    } label: {
-                                        Label(AppCopy.moveToTrash, systemImage: "trash")
-                                    }
-                                    .disabled(isRunning)
-                                }
-                            } label: {
-                                Label(AppCopy.actionsMenu, systemImage: "ellipsis")
-                            }
-                            .buttonStyle(NebulaButtonStyle())
-                        }
-
-                        // Compact Settings & Launchers Summary Strip
-                        profileSummaryStrip(profile)
-
-                        // Local Usage Summary Card
-                        if let usage, usage.windowTotal.totalTokens > 0 {
-                            usageCard(usage)
-                        }
-
-                        // Read-only MCP & Desktop Extensions Inventory Card
-                        mcpInventoryCard(profile: profile, inventory: inventory)
-
-                        // First-Run Setup Guide (header-dismissible, expanded by default)
-                        if !setupGuideDismissed {
-                            setupGuideCard(profile)
-                        }
+                            .disabled(model.relaunching.contains(profile.id))
                     }
                 }
-                .padding(NebulaMetrics.paddingSection)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Responsive Footer
-            VStack(spacing: 0) {
-                Rectangle().fill(theme.line).frame(height: 1)
-                HStack(spacing: 12) {
-                    Button { model.reveal(profile) } label: {
-                        Label(AppCopy.showDataFolder, systemImage: "folder")
-                    }
-                    if !profile.archived {
-                        Button { mcpCopyTarget = profile } label: {
-                            Label(AppCopy.copyMCPServers, systemImage: "doc.on.doc")
+                if isStale && !profile.isMain {
+                    inlineBanner(
+                        icon: "arrow.triangle.2.circlepath",
+                        message: "Copy version \(cloneVer ?? "unknown") is behind installed Claude \(model.version).",
+                        fg: theme.warning,
+                        bg: theme.warningSurface,
+                        border: theme.warningBorder
+                    ) {
+                        Button(model.updating.contains(profile.id) ? AppCopy.updatingClaude : AppCopy.relaunchAndUpdate) {
+                            model.relaunchAndUpdate(profile)
                         }
+                        .buttonStyle(NebulaButtonStyle(role: .prominent))
+                        .disabled(model.updating.contains(profile.id))
+                    }
+                }
+
+                if profile.archived {
+                    Text("Your data is still here. Restore this profile to open it again.")
+                        .font(Nebula.prose(.callout))
+                        .foregroundStyle(theme.muted)
+                    HStack(spacing: 10) {
+                        Button(AppCopy.restoreProfile) { model.archive(profile) }
+                            .buttonStyle(NebulaButtonStyle(role: .prominent))
                         if !profile.isMain {
-                            Button { archiveCandidate = profile } label: {
-                                Label(AppCopy.archiveAction, systemImage: "archivebox")
+                            Button(AppCopy.moveToTrash) { trashCandidate = profile }
+                                .buttonStyle(NebulaButtonStyle(role: .destructive))
+                        }
+                    }
+                } else {
+                    // Wrapping Primary Action Bar
+                    FlowLayout(spacing: 10) {
+                        Button { model.open(profile) } label: {
+                            HStack(spacing: 6) {
+                                if isOpening {
+                                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                                } else {
+                                    Image(systemName: isRunning ? "arrow.up.forward.app" : "play.fill").accessibilityHidden(true)
+                                }
+                                Text(AppCopy.primaryActionLabel(running: isRunning, opening: isOpening))
                             }
                         }
+                        .buttonStyle(NebulaButtonStyle(role: .prominent))
+                        .disabled(!model.canOpen(profile))
+
+                        if isRunning || isQuitting {
+                            Button { model.quit(profile) } label: {
+                                HStack(spacing: 6) {
+                                    if isQuitting {
+                                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                                    } else {
+                                        Image(systemName: "stop.fill").accessibilityHidden(true)
+                                    }
+                                    Text(isQuitting ? AppCopy.quittingClaude : AppCopy.quitClaude)
+                                }
+                            }
+                            .buttonStyle(NebulaButtonStyle())
+                            .disabled(!model.canQuit(profile))
+                        }
+
+                        Menu {
+                            Button {
+                                model.export(profile)
+                            } label: {
+                                Label(isExporting ? AppCopy.creatingLauncher : AppCopy.createLauncher, systemImage: "app.badge")
+                            }
+                            .disabled(isExporting)
+
+                            if !profile.isMain {
+                                Button {
+                                    if model.armedRelayProfileID == profile.id {
+                                        Task { await model.disarmSignInRelay() }
+                                    } else {
+                                        model.armSignInRelay(for: profile)
+                                    }
+                                } label: {
+                                    Label(
+                                        model.armedRelayProfileID == profile.id ? AppCopy.disarmRelay : AppCopy.signInRelay,
+                                        systemImage: "arrow.triangle.branch"
+                                    )
+                                }
+                                .disabled(!model.claudeInstalled)
+                            }
+
+                            Button {
+                                model.reveal(profile)
+                            } label: {
+                                Label(AppCopy.showDataFolder, systemImage: "folder")
+                            }
+
+                            Button {
+                                duplicateSource = profile
+                            } label: {
+                                Label(AppCopy.duplicateProfile, systemImage: "plus.square.on.square")
+                            }
+
+                            Button {
+                                mcpCopyTarget = profile
+                            } label: {
+                                Label(AppCopy.copyMCPServers, systemImage: "doc.on.doc")
+                            }
+
+                            if !profile.isMain {
+                                Divider()
+                                Button {
+                                    archiveCandidate = profile
+                                } label: {
+                                    Label(AppCopy.archiveAction, systemImage: "archivebox")
+                                }
+                                Button(role: .destructive) {
+                                    trashCandidate = profile
+                                } label: {
+                                    Label(AppCopy.moveToTrash, systemImage: "trash")
+                                }
+                                .disabled(isRunning)
+                            }
+                        } label: {
+                            Label(AppCopy.actionsMenu, systemImage: "ellipsis")
+                        }
+                        .buttonStyle(NebulaButtonStyle())
                     }
-                    if setupGuideDismissed {
+
+                    // Compact Settings & Launchers Summary Strip
+                    profileSummaryStrip(profile)
+
+                    // Local Usage Summary Card
+                    if let usage, usage.windowTotal.totalTokens > 0 {
+                        usageCard(usage)
+                    }
+
+                    // Read-only MCP & Desktop Extensions Inventory Card
+                    mcpInventoryCard(profile: profile, inventory: inventory)
+
+                    // First-Run Setup Guide (header-dismissible, expanded by default)
+                    if !setupGuideDismissed {
+                        setupGuideCard(profile)
+                    } else {
                         Button {
                             setupGuideDismissed = false
                             setupGuideExpanded = true
                         } label: {
                             Label(AppCopy.showSetupGuide, systemImage: "book")
                         }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.accentText)
                     }
-                    Spacer(minLength: 8)
-                    Button { showHealthCheck = true } label: {
-                        Label(AppCopy.healthCheck, systemImage: "checkmark.shield")
-                    }
-                    Text("Claude \(model.version) · \(AppMetadata.displayName) \(AppMetadata.displayVersion)")
-                        .font(Nebula.mono(11, relativeTo: .caption2, weight: .regular))
-                        .foregroundStyle(theme.muted)
-                        .lineLimit(1)
                 }
-                .buttonStyle(.borderless)
-                .font(Nebula.prose(.caption, weight: .medium))
-                .foregroundStyle(theme.muted)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
+            .padding(.top, 28)
+            .padding(.horizontal, 32)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.deck, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel))
-        .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel).strokeBorder(theme.line, lineWidth: 1))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.void)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 20) {
+            Button { showHealthCheck = true } label: {
+                Label(AppCopy.healthCheck, systemImage: "checkmark.shield")
+            }
+            Button { model.copyDiagnostics() } label: {
+                Label(AppCopy.copyDiagnostics, systemImage: "waveform.path.ecg")
+            }
+            .help("Copy privacy-safe health summary to clipboard")
+            Button { model.openHelp() } label: {
+                Label(AppCopy.help, systemImage: "questionmark.circle")
+            }
+            Spacer(minLength: 8)
+            Text("Claude \(model.version) · \(AppMetadata.displayName) \(AppMetadata.displayVersion)")
+                .font(Nebula.mono(12, relativeTo: .caption, weight: .medium))
+                .foregroundStyle(theme.muted)
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 13))
+        .foregroundStyle(theme.muted)
+        .padding(.horizontal, 20)
+        .frame(height: 44)
+        .background(theme.void)
+        .overlay(alignment: .top) {
+            Rectangle().fill(theme.line).frame(height: 1)
+        }
     }
 
     private func profileSummaryStrip(_ profile: Profile) -> some View {
@@ -3201,6 +3324,8 @@ struct ProfilesView: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(model.filterRunningOnly ? .isSelected : [])
             }
+            .padding(.top, 14)
+            .padding(.horizontal, 14)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -3225,10 +3350,11 @@ struct ProfilesView: View {
             .padding(.vertical, 6)
             .background(theme.void, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusSmall))
             .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusSmall).strokeBorder(theme.line, lineWidth: 1))
+            .padding(.horizontal, 12)
 
             List(selection: $model.selected) {
                 ForEach(model.filteredProfiles) { profile in
-                    let core = state(profile)
+                    let core = profileCoreState(profile, model: model)
                     let isSelected = model.selected == profile.id
                     let isStale = model.staleProfiles.contains(profile.id)
                     let slot = activeOrder[profile.id]
@@ -3263,8 +3389,9 @@ struct ProfilesView: View {
                             HStack(spacing: 4) {
                                 NebulaChip(
                                     text: core.chip,
-                                    tone: chipTone(for: core),
-                                    accessibilityText: core.accessibilityStatusLabel
+                                    tone: profileChipTone(for: core),
+                                    accessibilityText: core.accessibilityStatusLabel,
+                                    showsDot: true
                                 )
                                 if isStale {
                                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -3274,14 +3401,15 @@ struct ProfilesView: View {
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(isSelected ? theme.card : theme.void, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusLarge))
+                    .background(isSelected ? theme.selectedRow : theme.clear, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusMedium))
                     .overlay(
-                        RoundedRectangle(cornerRadius: NebulaMetrics.radiusLarge)
-                            .strokeBorder(isSelected ? theme.focusRing : theme.line, lineWidth: isSelected ? NebulaMetrics.strokeFocused : NebulaMetrics.strokeHairline)
+                        RoundedRectangle(cornerRadius: NebulaMetrics.radiusMedium)
+                            .strokeBorder(isSelected ? theme.selectedRowOutline : theme.clear, lineWidth: isSelected ? NebulaMetrics.strokeFocused : NebulaMetrics.strokeHairline)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: NebulaMetrics.radiusLarge))
+                    .contentShape(RoundedRectangle(cornerRadius: NebulaMetrics.radiusMedium))
                     .onTapGesture(count: 2) {
                         model.selected = profile.id
                         model.open(profile)
@@ -3321,11 +3449,11 @@ struct ProfilesView: View {
                         }
                     }
                     .tag(profile.id)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
                     .listRowBackground(theme.clear)
                     .listRowSeparator(.hidden)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(profile.name), \(core.accessibilityStatusLabel)\(isStale ? ", update available" : "")")
+                    .accessibilityLabel("\(profile.name), \(profile.isMain ? AppCopy.mainProfileSubtitle : AppCopy.separateProfileSubtitle), \(core.accessibilityStatusLabel)\(isStale ? ", update available" : "")")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
                 .onMove(perform: model.isFiltering ? nil : { source, dest in
@@ -3335,12 +3463,27 @@ struct ProfilesView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.visible)
+            .focused($sidebarFocused)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Rectangle().fill(theme.line).frame(height: 1)
+                Toggle(AppCopy.showArchived, isOn: $model.showArchived)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
         }
-        .padding(NebulaMetrics.paddingStandard)
-        .frame(width: 244)
+        .frame(width: 264)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(theme.deck, in: RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel))
-        .overlay(RoundedRectangle(cornerRadius: NebulaMetrics.radiusPanel).strokeBorder(theme.line, lineWidth: 1))
+        .background(theme.deck)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(theme.line).frame(width: 1)
+        }
     }
 }
 

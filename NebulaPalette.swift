@@ -64,6 +64,8 @@ struct NebulaPalette: Equatable, Sendable {
 
     var star: RGBHex { isDark ? RGBHex(0xF8FAFC) : RGBHex(0x140E24) }
     var muted: RGBHex { isDark ? RGBHex(0xCBD5E1) : RGBHex(0x473D63) }
+    var secondary: RGBHex { isDark ? RGBHex(0xD8E0EB) : RGBHex(0x473D63) }
+    var closedInk: RGBHex { muted }
 
     /// Prominent accent button fill (paired with white `onRose` at >= 4.5:1).
     var accentFill: RGBHex {
@@ -141,6 +143,15 @@ struct NebulaPalette: Equatable, Sendable {
         return RGBHex(controlBorder.hex, opacity: 0.5)
     }
     var hoverSurface: RGBHex { isDark ? RGBHex(0x332656) : RGBHex(0xE2DAEF) }
+    var selectedSegment: RGBHex { isDark ? RGBHex(0x3B2D63) : RGBHex(0xFFFFFF) }
+    var selectedRow: RGBHex {
+        if reduceTransparency {
+            return isDark ? RGBHex(0x2A1E47) : RGBHex(0xEFEAF8)
+        }
+        return isDark ? RGBHex(0xFB7185, opacity: 0.14) : RGBHex(0xEFEAF8)
+    }
+    var selectedRowOutline: RGBHex { focusRing }
+    var keyCap: RGBHex { isDark ? RGBHex(0x2D224C) : RGBHex(0xE8E2F4) }
     var clear: RGBHex { RGBHex(0x000000, opacity: 0) }
 
     /// High-contrast badge ink for ProfileArtwork solid badges.
