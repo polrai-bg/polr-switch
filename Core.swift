@@ -325,7 +325,8 @@ final class ProfileStore: @unchecked Sendable {
     }
 
     func rejectSymlink(_ url: URL, message: String = "A profile storage path is a symbolic link. Choose a normal local folder.") throws {
-        var current = url.standardizedFileURL
+        var current = url.standardized
+        let rootPath = root.standardized.path
         while true {
             var info = stat()
             if Darwin.lstat(current.path, &info) == 0 {
@@ -335,8 +336,13 @@ final class ProfileStore: @unchecked Sendable {
             } else if errno != ENOENT {
                 throw ProfileError.message(message)
             }
-            if current.path == root.path || current.path == "/" { break }
-            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if current.path == rootPath
+                || current.path == "/"
+                || current.path == "/private/tmp"
+                || current.path == "/private/var" {
+                break
+            }
+            let parent = current.deletingLastPathComponent().standardized
             if parent.path == current.path { break }
             current = parent
         }
