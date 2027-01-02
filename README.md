@@ -80,6 +80,24 @@ The script uses your selected macOS SDK. If the command-line tools include macOS
 
 Separate running Claude profiles use their profile color and initial in the Dock. Quit and reopen a profile through POLR Switch after changing its name or color. Main keeps the original Claude icon. Window names can still be identical. Pin the generated launcher, not the running Claude copy. Opening a runtime copy directly omits the profile argument. POLR Switch checks process arguments and refuses a mismatched running copy, but it cannot verify which account you signed into.
 
+## URL automation
+
+POLR Switch registers the `polr-switch://` URL scheme for automation with Raycast, Alfred, Apple Shortcuts, or `open` in Terminal. Both query (`?profile=`) and path (`/<profile>`) forms are supported:
+
+| Action | Query form | Path form |
+| --- | --- | --- |
+| Open or focus a profile | `polr-switch://open?profile=<profile>` | `polr-switch://open/<profile>` |
+| Quit a running profile | `polr-switch://quit?profile=<profile>` | `polr-switch://quit/<profile>` |
+| Show the manager window | `polr-switch://show` | `polr-switch://` |
+
+`<profile>` accepts an exact profile name (case-insensitive), a unique prefix, a 1-based active slot number, or a profile UUID. Percent-encode names that contain spaces (for example, `polr-switch://open/My%20Work` or `polr-switch://open?profile=My%20Work`).
+
+```sh
+open "polr-switch://open/Work"
+open "polr-switch://quit?profile=Work"
+open "polr-switch://show"
+```
+
 ## How it works
 
 Main opens `/Applications/Claude.app` with no data-directory override. Each additional profile uses an unmodified, signature-verified APFS clone of the installed app and a unique `--user-data-dir` argument. Native Launch Services opens the exact app URL with application substitution disabled. Repeated opens reuse the intended process.
