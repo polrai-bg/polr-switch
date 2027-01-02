@@ -857,18 +857,22 @@ enum ProfileArtwork {
         return rendered
     }
 
+    private struct SendableImageBox: @unchecked Sendable {
+        let image: NSImage?
+    }
+
     static func loadCachedBackgroundImage(for profile: Profile, store: ProfileStore) async -> NSImage? {
         if let hit = cachedBackgroundImageIfPresent(for: profile, store: store) { return hit }
         return await Task.detached(priority: .userInitiated) {
-            cachedBackgroundImage(for: profile, store: store)
-        }.value
+            SendableImageBox(image: cachedBackgroundImage(for: profile, store: store))
+        }.value.image
     }
 
     static func loadCachedBadgeImage(for profile: Profile, store: ProfileStore, size: Int) async -> NSImage? {
         if let hit = cachedBadgeImageIfPresent(for: profile, store: store, size: size) { return hit }
         return await Task.detached(priority: .userInitiated) {
-            cachedBadgeImage(for: profile, store: store, size: size)
-        }.value
+            SendableImageBox(image: cachedBadgeImage(for: profile, store: store, size: size))
+        }.value.image
     }
 
     static func renderBadgeBitmap(
