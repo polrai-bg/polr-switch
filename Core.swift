@@ -1777,7 +1777,7 @@ final class LocalUsageTracker: @unchecked Sendable {
     /// Parses numeric token metadata from a single JSONL line; ignores all message text and malformed lines.
     static func parseJSONLLine(_ data: Data) -> UsageRecord? {
         guard !data.isEmpty,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
         let message = json["message"] as? [String: Any]
@@ -1921,14 +1921,14 @@ final class LocalUsageTracker: @unchecked Sendable {
             var lineStart = appended.startIndex
             for idx in appended.indices {
                 if appended[idx] == newline {
-                    if let record = Self.parseJSONLLine(appended[lineStart..<idx]) {
+                    if let record = Self.parseJSONLLine(Data(appended[lineStart..<idx])) {
                         records.append(record)
                     }
                     lineStart = appended.index(after: idx)
                 }
             }
             if lineStart < appended.endIndex {
-                if let record = Self.parseJSONLLine(appended[lineStart..<appended.endIndex]) {
+                if let record = Self.parseJSONLLine(Data(appended[lineStart..<appended.endIndex])) {
                     records.append(record)
                 }
             }

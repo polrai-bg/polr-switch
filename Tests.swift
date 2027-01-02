@@ -860,8 +860,10 @@ struct Tests {
         let lineBad = "{corrupt json line\n"
         try Data((line1 + lineBad).utf8).write(to: jsonlFile)
         let tracker = LocalUsageTracker()
+        let parsedDirect = LocalUsageTracker.parseJSONLLine(Data(line1.utf8))
+        precondition(parsedDirect != nil, "Direct parseJSONLLine failed for: \(line1)")
         let scan1 = tracker.scan(profiles: [isoProfile], store: reorderStore, days: 7, now: nowDate, overrideDirectories: [isoProfile.id: [usageDir]])
-        check(scan1[isoProfile.id]?.today.totalTokens == 1700)
+        precondition(scan1[isoProfile.id]?.today.totalTokens == 1700, "scan1 mismatch: \(String(describing: scan1[isoProfile.id])) direct=\(String(describing: parsedDirect))")
         check((scan1[isoProfile.id]?.today.estimatedCostUSD ?? 0) > 0)
         // Append another record and ensure incremental scan picks it up
         let line2 = "{\"timestamp\":\"\(tsNow)\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":300,\"output_tokens\":100}}}\n"
