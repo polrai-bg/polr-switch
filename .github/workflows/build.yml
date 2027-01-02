@@ -18,7 +18,9 @@ jobs:
           bash -n build.sh release.sh
           git diff --check
       - name: Build and run regression checks
-        run: bash build.sh
+        run: |
+          set -o pipefail
+          bash build.sh 2>&1 | tee /tmp/build.log || { tail -n 30 /tmp/build.log | sed 's/^/::error::/'; exit 1; }
       - name: Verify downloadable archive
         run: |
           APP_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' Info.plist)
