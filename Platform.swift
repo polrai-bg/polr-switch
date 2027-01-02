@@ -1737,7 +1737,7 @@ final class NotificationClickRouter {
 enum UninstallController {
     static func uninstall(
         store: ProfileStore,
-        loginItemManager: LoginItemManager = LoginItemManager(),
+        loginItemManager: LoginItemManager? = nil,
         restoreClaudeHandler: Bool = true
     ) async throws {
         let profiles = (try? store.load()) ?? []
@@ -1746,7 +1746,8 @@ enum UninstallController {
             throw ProfileError.message("Quit all running Claude profiles before uninstalling POLR Switch.")
         }
 
-        _ = try? loginItemManager.setEnabled(false)
+        let manager = loginItemManager ?? LoginItemManager()
+        _ = try? manager.setEnabled(false)
         if restoreClaudeHandler {
             try? await OAuthRelayController.restoreClaudeHandler(store: store)
         }
