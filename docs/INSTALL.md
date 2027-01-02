@@ -11,7 +11,7 @@
 ### Option 1: Homebrew Cask
 
 ```sh
-brew install --cask polrai-bg/tap/polr-switch
+brew install --cask polrai-bg/polr-switch/polr-switch
 ```
 
 To upgrade later:
@@ -19,6 +19,8 @@ To upgrade later:
 ```sh
 brew upgrade --cask polr-switch
 ```
+
+Homebrew automatically links the bundled `polr-switch` CLI onto your `PATH`. If you installed via direct download, you can also link the CLI from the app menu (**POLR Switch > Install Command Line Tool…**).
 
 ### Option 2: Direct download
 

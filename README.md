@@ -46,8 +46,10 @@ Version **0.3.0** is a ready-to-use Mac download.
 Install via Homebrew Cask:
 
 ```sh
-brew install --cask polrai-bg/tap/polr-switch
+brew install --cask polrai-bg/polr-switch/polr-switch
 ```
+
+This installs **POLR Switch.app** and symlinks the `polr-switch` CLI (`list`, `status`, `open`, `quit`, `add`, `rename`, `archive`, `restore`, `export`, `update`, `mcp`, `usage`, `import`, `duplicate`, `doctor`, `code`, `env`, `completions`). Direct-download users can also install the CLI symlink from the app menu (**Install Command Line Tool…**).
 
 Or download directly from [GitHub Releases](https://github.com/polrai-bg/polr-switch/releases). Under **Assets**, choose the file ending in `macOS-arm64.zip`. Release notes and the checksum are on the same page.
 
