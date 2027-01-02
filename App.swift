@@ -2269,6 +2269,16 @@ struct ProfilesView: View {
     }
 
     var body: some View {
+        withConfirmationDialogs(
+            withSecondarySheets(
+                withPrimarySheets(
+                    withLifecycleModifiers(rootSurfaceContent)
+                )
+            )
+        )
+    }
+
+    private var rootSurfaceContent: some View {
         ZStack(alignment: .topTrailing) {
             VStack(alignment: .leading, spacing: NebulaMetrics.paddingStandard) {
                 topBar
@@ -2317,102 +2327,117 @@ struct ProfilesView: View {
         }
         .nebulaRootSurface()
         .frame(minWidth: 720, minHeight: 520)
-        .onAppear {
-            WindowCoordinator.shared.registerOpenProfilesWindow { openWindow(id: "profiles") }
-            consumePendingTriggers()
-        }
-        .onChange(of: model.requestNewProfile) { _, _ in consumePendingTriggers() }
-        .onChange(of: model.requestEditSelected) { _, _ in consumePendingTriggers() }
-        .onChange(of: model.requestHealthCheck) { _, _ in consumePendingTriggers() }
-        .onChange(of: model.requestImportSheet) { _, _ in consumePendingTriggers() }
-        .onChange(of: model.requestUninstallSheet) { _, _ in consumePendingTriggers() }
-        .onChange(of: model.requestToggleWindow) { _, requested in
-            guard requested else { return }
-            model.requestToggleWindow = false
-            openWindow(id: "profiles")
-            NSApp.activate()
-        }
-        .sheet(isPresented: $editing) {
-            ProfileEditor(model: model, profile: editingProfile, onSelectMCPCopy: { saved in
-                mcpCopyTarget = saved
-            })
-            .id(editingProfile?.id)
-        }
-        .sheet(item: $mcpCopyTarget) { target in
-            MCPCopySheet(model: model, targetProfile: target)
-        }
-        .sheet(item: $duplicateSource) { source in
-            DuplicateProfileSheet(model: model, sourceProfile: source)
-        }
-        .sheet(isPresented: $showHealthCheck) {
-            HealthCheckSheet(model: model)
-        }
-        .sheet(isPresented: $showImportSheet) {
-            ImportProfileSheet(model: model)
-        }
-        .sheet(isPresented: $showUninstallSheet) {
-            UninstallSheet(model: model)
-        }
-        .sheet(isPresented: Binding(
+    }
+
+    private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .onAppear {
+                WindowCoordinator.shared.registerOpenProfilesWindow { openWindow(id: "profiles") }
+                consumePendingTriggers()
+            }
+            .onChange(of: model.requestNewProfile) { _, _ in consumePendingTriggers() }
+            .onChange(of: model.requestEditSelected) { _, _ in consumePendingTriggers() }
+            .onChange(of: model.requestHealthCheck) { _, _ in consumePendingTriggers() }
+            .onChange(of: model.requestImportSheet) { _, _ in consumePendingTriggers() }
+            .onChange(of: model.requestUninstallSheet) { _, _ in consumePendingTriggers() }
+            .onChange(of: model.requestToggleWindow) { _, requested in
+                guard requested else { return }
+                model.requestToggleWindow = false
+                openWindow(id: "profiles")
+                NSApp.activate()
+            }
+    }
+
+    private func withPrimarySheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $editing) {
+                ProfileEditor(model: model, profile: editingProfile, onSelectMCPCopy: { saved in
+                    mcpCopyTarget = saved
+                })
+                .id(editingProfile?.id)
+            }
+            .sheet(item: $mcpCopyTarget) { target in
+                MCPCopySheet(model: model, targetProfile: target)
+            }
+            .sheet(item: $duplicateSource) { source in
+                DuplicateProfileSheet(model: model, sourceProfile: source)
+            }
+            .sheet(isPresented: $showHealthCheck) {
+                HealthCheckSheet(model: model)
+            }
+    }
+
+    private func withSecondarySheets<Content: View>(_ content: Content) -> some View {
+        let relayBinding = Binding<Bool>(
             get: { model.pendingRelayURL != nil },
             set: { if !$0 { model.cancelPendingRelay() } }
-        )) {
-            RelayPickerSheet(model: model)
-        }
-        .sheet(item: $model.presentedError) { presented in
-            ErrorRecoverySheet(model: model, presented: presented)
-        }
-        .confirmationDialog(
-            archiveCandidate.map { p in
-                model.running.contains(p.id)
-                    ? "\(p.name) is currently running. Quit and archive it? Its data and saved login will be kept."
-                    : "Archive \(p.name)? Its data and saved login will be kept."
-            } ?? "",
-            isPresented: Binding(
-                get: { archiveCandidate != nil },
-                set: { if !$0 { archiveCandidate = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let p = archiveCandidate {
-                if model.running.contains(p.id) {
-                    Button(AppCopy.quitAndArchive) {
-                        model.quitAndArchive(p)
-                        archiveCandidate = nil
-                    }
-                } else {
-                    Button(AppCopy.archiveProfileConfirm) {
-                        model.archive(p)
-                        archiveCandidate = nil
+        )
+        return content
+            .sheet(isPresented: $showImportSheet) {
+                ImportProfileSheet(model: model)
+            }
+            .sheet(isPresented: $showUninstallSheet) {
+                UninstallSheet(model: model)
+            }
+            .sheet(isPresented: relayBinding) {
+                RelayPickerSheet(model: model)
+            }
+            .sheet(item: $model.presentedError) { presented in
+                ErrorRecoverySheet(model: model, presented: presented)
+            }
+    }
+
+    private func withConfirmationDialogs<Content: View>(_ content: Content) -> some View {
+        let archiveTitle: String = archiveCandidate.map { p in
+            model.running.contains(p.id)
+                ? "\(p.name) is currently running. Quit and archive it? Its data and saved login will be kept."
+                : "Archive \(p.name)? Its data and saved login will be kept."
+        } ?? ""
+        let archiveBinding = Binding<Bool>(
+            get: { archiveCandidate != nil },
+            set: { if !$0 { archiveCandidate = nil } }
+        )
+        let trashTitle: String = trashCandidate.map {
+            "Move \($0.name) to Trash? Its app copy, data folder, and tracked launchers will be moved to macOS Trash."
+        } ?? ""
+        let trashBinding = Binding<Bool>(
+            get: { trashCandidate != nil },
+            set: { if !$0 { trashCandidate = nil } }
+        )
+        return content
+            .confirmationDialog(archiveTitle, isPresented: archiveBinding, titleVisibility: .visible) {
+                if let p = archiveCandidate {
+                    if model.running.contains(p.id) {
+                        Button(AppCopy.quitAndArchive) {
+                            model.quitAndArchive(p)
+                            archiveCandidate = nil
+                        }
+                    } else {
+                        Button(AppCopy.archiveProfileConfirm) {
+                            model.archive(p)
+                            archiveCandidate = nil
+                        }
                     }
                 }
+                Button("Cancel", role: .cancel) { archiveCandidate = nil }
             }
-            Button("Cancel", role: .cancel) { archiveCandidate = nil }
-        }
-        .confirmationDialog(
-            trashCandidate.map { "Move \($0.name) to Trash? Its app copy, data folder, and tracked launchers will be moved to macOS Trash." } ?? "",
-            isPresented: Binding(
-                get: { trashCandidate != nil },
-                set: { if !$0 { trashCandidate = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let p = trashCandidate {
-                Button(AppCopy.moveToTrash, role: .destructive) {
-                    model.moveToTrash(p)
-                    trashCandidate = nil
+            .confirmationDialog(trashTitle, isPresented: trashBinding, titleVisibility: .visible) {
+                if let p = trashCandidate {
+                    Button(AppCopy.moveToTrash, role: .destructive) {
+                        model.moveToTrash(p)
+                        trashCandidate = nil
+                    }
                 }
+                Button("Cancel", role: .cancel) { trashCandidate = nil }
             }
-            Button("Cancel", role: .cancel) { trashCandidate = nil }
-        }
-        .confirmationDialog(
-            "Update all outdated profiles? Active outdated Claude windows will be asked to quit gracefully, updated, and reopened.",
-            isPresented: $confirmUpdateAll,
-            titleVisibility: .visible
-        ) {
-            Button(AppCopy.updateAll) { model.updateAllStale() }
-            Button("Cancel", role: .cancel) {}
-        }
+            .confirmationDialog(
+                "Update all outdated profiles? Active outdated Claude windows will be asked to quit gracefully, updated, and reopened.",
+                isPresented: $confirmUpdateAll,
+                titleVisibility: .visible
+            ) {
+                Button(AppCopy.updateAll) { model.updateAllStale() }
+                Button("Cancel", role: .cancel) {}
+            }
     }
 
     private func state(_ profile: Profile) -> CoreState {
