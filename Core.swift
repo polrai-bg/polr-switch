@@ -1866,7 +1866,7 @@ final class LocalUsageTracker: @unchecked Sendable {
                   let enumerator = fm.enumerator(
                     at: dir,
                     includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
-                    options: [.skipsHiddenFiles]
+                    options: []
                   ) else {
                 continue
             }
